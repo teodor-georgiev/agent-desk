@@ -146,6 +146,7 @@ export interface AgentApi {
   listSessions(backend: BackendId): Promise<SessionSummary[]>
   loadSession(backend: BackendId, sessionId: string, cwd?: string): Promise<CreateSessionResult>
   reloadSession(sessionId: string): Promise<CreateSessionResult>
+  deleteSession(backend: BackendId, sessionId: string): Promise<boolean>
   onEvent(cb: (ev: AgentEvent) => void): () => void
   onAutostart(cb: (payload: AutostartPayload) => void): () => void
   toggleFullscreen(): Promise<boolean>

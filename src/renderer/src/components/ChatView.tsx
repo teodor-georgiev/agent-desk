@@ -6,7 +6,7 @@ import { PermissionPrompt } from './PermissionPrompt'
 import { Composer } from './Composer'
 import { QueuePanel } from './QueuePanel'
 import { SubagentPanel } from './SubagentPanel'
-import { IconBrain, IconCheck, IconClose, IconFolderOpen, IconPlus, IconRotate } from './Icons'
+import { IconBrain, IconCheck, IconClose, IconCopy, IconFolderOpen, IconPlus, IconRotate } from './Icons'
 
 const PANE_MIME = 'application/x-agent-pane'
 
@@ -39,18 +39,105 @@ function ThoughtBlock({
   )
 }
 
+function planCounts(entries: { status?: string }[]): { done: number; total: number; pct: number } {
+  const total = entries.length
+  const done = entries.filter((e) => e.status === 'completed').length
+  return { done, total, pct: total ? Math.round((done / total) * 100) : 0 }
+}
+
 function PlanCard({ entries }: { entries: { content: string; status?: string }[] }): React.JSX.Element {
+  const { done, total, pct } = planCounts(entries)
   return (
     <div className="plan-card">
-      <div className="plan-title">Plan</div>
-      {entries.map((e, i) => (
-        <div key={i} className={`plan-row st-${e.status ?? 'pending'}`}>
-          <span className="plan-box">
-            {e.status === 'completed' ? <IconCheck size={14} /> : e.status === 'in_progress' ? '◐' : '☐'}
+      <div className="plan-head">
+        <span className="plan-title">Todos</span>
+        <span className="plan-count">
+          {done}/{total} · {pct}%
+        </span>
+      </div>
+      <div className="plan-bar">
+        <div className="plan-bar-fill" style={{ width: `${pct}%` }} />
+      </div>
+      {entries.map((e, i) => {
+        const st = e.status ?? 'pending'
+        return (
+          <div key={i} className={`plan-row st-${st}`}>
+            <span className="plan-box">
+              {st === 'completed' ? (
+                <IconCheck size={13} />
+              ) : st === 'in_progress' ? (
+                <IconRotate size={12} className="spin" />
+              ) : (
+                <span className="plan-empty-box" />
+              )}
+            </span>
+            <span className="plan-text">{e.content}</span>
+            {st === 'in_progress' ? <span className="plan-tag">(in progress)</span> : null}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function StepsPanel({ session, onDismiss }: { session: SessionState; onDismiss: () => void }): React.JSX.Element {
+  const entries = session.plan ?? []
+  const [collapsed, setCollapsed] = useState(false)
+  const { done, total, pct } = planCounts(entries)
+  const active = entries.find((e) => e.status === 'in_progress')
+  return (
+    <div className="steps-panel">
+      <div className="steps-head">
+        <button
+          className="steps-toggle"
+          title={collapsed ? 'Show todos' : 'Hide todos'}
+          onClick={() => setCollapsed((v) => !v)}
+        >
+          <span className="steps-chev">{collapsed ? '▸' : '▾'}</span>
+          <span className="steps-title">Todos</span>
+          <span className="steps-count">
+            {done}/{total}
           </span>
-          <span>{e.content}</span>
+        </button>
+        {active ? (
+          <span className="steps-current" title={active.content}>
+            {active.content}
+          </span>
+        ) : (
+          <span className="steps-current steps-current-idle">
+            {total > 0 && done === total ? 'All steps done' : `${total} items`}
+          </span>
+        )}
+        <span className="steps-pct">{pct}%</span>
+        <button className="steps-dismiss" title="Clear todos" onClick={onDismiss}>
+          <IconClose size={13} />
+        </button>
+      </div>
+      <div className="steps-bar">
+        <div className="steps-bar-fill" style={{ width: `${pct}%` }} />
+      </div>
+      {collapsed ? null : (
+        <div className="steps-list">
+          {entries.map((e, i) => {
+            const st = e.status ?? 'pending'
+            return (
+              <div key={i} className={`steps-row st-${st}`}>
+                <span className="steps-box">
+                  {st === 'completed' ? (
+                    <IconCheck size={13} />
+                  ) : st === 'in_progress' ? (
+                    <IconRotate size={12} className="spin" />
+                  ) : (
+                    <span className="steps-empty-box" />
+                  )}
+                </span>
+                <span className="steps-text">{e.content}</span>
+                {st === 'in_progress' ? <span className="steps-tag">(in progress)</span> : null}
+              </div>
+            )
+          })}
         </div>
-      ))}
+      )}
     </div>
   )
 }
@@ -144,6 +231,18 @@ function SessionHeader({ session }: { session: SessionState }): React.JSX.Elemen
           </span>
         ) : null}
       </div>
+      <button
+        className="pane-close"
+        title="Copy last reply"
+        draggable={false}
+        onDragStart={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation()
+          void useApp.getState().copyLastReply(session.id)
+        }}
+      >
+        <IconCopy size={14} />
+      </button>
       <button
         className="pane-close"
         title="New session"
@@ -282,6 +381,9 @@ export function ChatView({
       <SessionHeader session={session} />
       <QueuePanel session={session} />
       <SubagentPanel session={session} />
+      {session.plan && session.plan.length > 0 ? (
+        <StepsPanel session={session} onDismiss={() => useApp.getState().clearPlan(session.id)} />
+      ) : null}
       <div
         className="transcript"
         ref={scrollRef}

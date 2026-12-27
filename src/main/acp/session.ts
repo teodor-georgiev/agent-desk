@@ -9,6 +9,7 @@ import type {
   BackendId,
   ConfigOptionView,
   ModesView,
+  PlanEntry,
   SessionSummary,
   ToolCallInfo
 } from '../../shared/types'
@@ -51,6 +52,28 @@ function contentTexts(content: unknown): string {
   }
   push(content)
   return out.filter((s) => s.trim().length > 0).join('\n')
+}
+
+function planEntriesFromTodoCall(u: any): PlanEntry[] | null {
+  let raw = u?.rawInput
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw)
+    } catch {
+      return null
+    }
+  }
+  const todos = raw && typeof raw === 'object' ? (raw as { todos?: unknown }).todos : undefined
+  if (!Array.isArray(todos) || todos.length === 0) return null
+  const entries: PlanEntry[] = []
+  for (const t of todos) {
+    if (!t || typeof t !== 'object') return null
+    const item = t as { content?: unknown; status?: unknown }
+    if (typeof item.content !== 'string' || !item.content.trim()) return null
+    const status = item.status === 'in_progress' ? 'in_progress' : item.status === 'completed' ? 'completed' : 'pending'
+    entries.push({ content: item.content, priority: 'medium', status })
+  }
+  return entries.length > 0 ? entries : null
 }
 
 function normalizeStatus(status: unknown): ToolCallInfo['status'] {
@@ -449,6 +472,8 @@ export class AcpSession {
       }
       case 'tool_call': {
         this.emit({ type: 'tool_call', sessionId: sid, toolCall: mapToolCall(u) })
+        const todoPlan = planEntriesFromTodoCall(u)
+        if (todoPlan) this.emit({ type: 'plan', sessionId: sid, entries: todoPlan })
         break
       }
       case 'tool_call_update': {

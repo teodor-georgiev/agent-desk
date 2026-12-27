@@ -219,6 +219,34 @@ export class SessionManager {
     return this.loadSession(backend, sessionId, cwd)
   }
 
+  async deleteSession(backend: BackendId, sessionId: string): Promise<boolean> {
+    if (this.sessions.has(sessionId)) this.disposeSession(sessionId)
+    if (backend !== 'commandcode') return false
+    const base = path.join(os.homedir(), '.commandcode', 'projects')
+    if (!fs.existsSync(base)) return false
+    let deleted = false
+    try {
+      for (const dir of fs.readdirSync(base, { withFileTypes: true })) {
+        if (!dir.isDirectory()) continue
+        const dirPath = path.join(base, dir.name)
+        for (const suffix of ['.jsonl', '.meta.json', '.checkpoints.jsonl', '.prompts.jsonl', '.share.json']) {
+          const f = path.join(dirPath, sessionId + suffix)
+          try {
+            if (fs.existsSync(f)) {
+              fs.rmSync(f, { force: true })
+              deleted = true
+            }
+          } catch {
+            /* ignore locked file */
+          }
+        }
+      }
+    } catch (e) {
+      this.log(`[deleteSession] ${String((e as Error)?.message ?? e)}`)
+    }
+    return deleted
+  }
+
   async prompt(sessionId: string, text: string, images?: AttachmentImage[]): Promise<void> {
     const live = this.requireSession(sessionId)
     try {

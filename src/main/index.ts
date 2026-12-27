@@ -153,6 +153,9 @@ function registerIpc(): void {
     manager!.loadSession(backend, sessionId, cwd)
   )
   ipcMain.handle('agent:reloadSession', (_e, sessionId: string) => manager!.reloadSession(sessionId))
+  ipcMain.handle('agent:deleteSession', (_e, backend: BackendId, sessionId: string) =>
+    manager!.deleteSession(backend, sessionId)
+  )
 }
 
 app.whenReady().then(() => {

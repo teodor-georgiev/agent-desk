@@ -52,8 +52,8 @@ export function Composer({
   const [filter, setFilter] = useState('')
   const busyEnter = useApp((s) => s.busyEnter)
   const setBusyEnter = useApp((s) => s.setBusyEnter)
-  const delegateEnabled = useApp((s) => s.delegateEnabled)
-  const delegateMaxAgents = useApp((s) => s.delegateMaxAgents)
+  const delegateEnabled = !!session.delegateEnabled
+  const delegateMaxAgents = session.delegateMaxAgents
   const setDelegateEnabled = useApp((s) => s.setDelegateEnabled)
   const setDelegateMaxAgents = useApp((s) => s.setDelegateMaxAgents)
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -251,10 +251,10 @@ export function Composer({
             className={`pill${delegateEnabled ? ' pill-active' : ''}`}
             title={
               delegateEnabled
-                ? `Delegation mode ON: prompts tell the agent to delegate to up to ${delegateMaxAgents} subagents in parallel. Click to turn off.`
-                : 'Delegation mode: tell the agent to split the task across subagents (max count with the slider).'
+                ? `Delegation mode ON for this chat: prompts tell the agent to delegate to up to ${delegateMaxAgents} subagents in parallel. Click to turn off.`
+                : 'Delegation mode for this chat: tell the agent to split the task across subagents (max count with the slider).'
             }
-            onClick={() => setDelegateEnabled(!delegateEnabled)}
+            onClick={() => setDelegateEnabled(session.id, !delegateEnabled)}
           >
             ⚡ Delegate
           </button>
@@ -266,7 +266,7 @@ export function Composer({
                 max={20}
                 step={1}
                 value={delegateMaxAgents}
-                onChange={(e) => setDelegateMaxAgents(Number(e.target.value))}
+                onChange={(e) => setDelegateMaxAgents(session.id, Number(e.target.value))}
                 onMouseDown={(e) => e.stopPropagation()}
               />
               <span className="delegate-num">{delegateMaxAgents}</span>

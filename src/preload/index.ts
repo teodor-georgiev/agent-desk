@@ -20,6 +20,8 @@ const api: AgentApi = {
   loadSession: (backend: BackendId, sessionId: string, cwd?: string) =>
     ipcRenderer.invoke('agent:loadSession', backend, sessionId, cwd),
   reloadSession: (sessionId: string) => ipcRenderer.invoke('agent:reloadSession', sessionId),
+  deleteSession: (backend: BackendId, sessionId: string) =>
+    ipcRenderer.invoke('agent:deleteSession', backend, sessionId),
   onEvent: (cb: (ev: AgentEvent) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, ev: AgentEvent): void => cb(ev)
     ipcRenderer.on('agent:event', listener)

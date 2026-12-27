@@ -50,6 +50,7 @@ export interface SessionState {
   busy: boolean
   queue: string[]
   pendingSteer?: string
+  plan?: PlanEntry[]
   subagents?: SubagentState[]
   stopReason?: string
   configOptions: ConfigOptionView[]
@@ -57,6 +58,8 @@ export interface SessionState {
   pendingPermissions: PendingPermission[]
   usage?: { used?: number; size?: number; cost?: number; currency?: string }
   hintSent?: boolean
+  delegateEnabled: boolean
+  delegateMaxAgents: number
 }
 
 const DATA_VIZ_HINT =
@@ -101,6 +104,28 @@ function loadSidebarCollapsed(): boolean {
   }
 }
 
+function loadStringArray(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function loadStringMap(key: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return {}
+    const obj = JSON.parse(raw)
+    return obj && typeof obj === 'object' ? (obj as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
+
 function loadGridCols(): number {
   try {
     const v = Number(localStorage.getItem('agent-desk-grid-cols'))
@@ -111,23 +136,49 @@ function loadGridCols(): number {
   return 0
 }
 
-function loadDelegateEnabled(): boolean {
-  try {
-    return localStorage.getItem('agent-desk-delegate-enabled') === '1'
-  } catch {
-    /* ignore */
-  }
-  return false
+const DELEGATE_PREFS_KEY = 'agent-desk-delegate-per-chat'
+const DELEGATE_DEFAULT_MAX = 4
+
+interface DelegatePrefs {
+  enabled: boolean
+  maxAgents: number
 }
 
-function loadDelegateMaxAgents(): number {
+function clampDelegateMax(n: number): number {
+  return Math.max(1, Math.min(20, Math.round(Number.isFinite(n) ? n : DELEGATE_DEFAULT_MAX)))
+}
+
+function loadDelegatePrefs(): Record<string, DelegatePrefs> {
   try {
-    const v = Number(localStorage.getItem('agent-desk-delegate-max'))
-    if (Number.isFinite(v) && v >= 1 && v <= 20) return Math.round(v)
+    const raw = localStorage.getItem(DELEGATE_PREFS_KEY)
+    if (!raw) return {}
+    const obj = JSON.parse(raw)
+    if (!obj || typeof obj !== 'object') return {}
+    const out: Record<string, DelegatePrefs> = {}
+    for (const [id, v] of Object.entries(obj)) {
+      if (!v || typeof v !== 'object') continue
+      const p = v as Partial<DelegatePrefs>
+      out[id] = { enabled: !!p.enabled, maxAgents: clampDelegateMax(Number(p.maxAgents ?? DELEGATE_DEFAULT_MAX)) }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+const delegatePrefs = loadDelegatePrefs()
+
+function delegatePrefsFor(id: string): DelegatePrefs {
+  const p = delegatePrefs[id]
+  return p ? { ...p } : { enabled: false, maxAgents: DELEGATE_DEFAULT_MAX }
+}
+
+function saveDelegatePrefs(): void {
+  try {
+    localStorage.setItem(DELEGATE_PREFS_KEY, JSON.stringify(delegatePrefs))
   } catch {
     /* ignore */
   }
-  return 4
 }
 
 function delegationDirective(maxAgents: number): string {
@@ -166,7 +217,20 @@ function closeThoughts(items: Item[]): Item[] {
 }
 
 function newSessionState(id: string, backend: BackendId, cwd: string): SessionState {
-  return { id, backend, cwd, items: [], busy: false, queue: [], configOptions: [], modes: null, pendingPermissions: [] }
+  const dp = delegatePrefsFor(id)
+  return {
+    id,
+    backend,
+    cwd,
+    items: [],
+    busy: false,
+    queue: [],
+    configOptions: [],
+    modes: null,
+    pendingPermissions: [],
+    delegateEnabled: dp.enabled,
+    delegateMaxAgents: dp.maxAgents
+  }
 }
 
 interface AppState {
@@ -183,10 +247,11 @@ interface AppState {
   fullscreen: boolean
   theme: Theme
   busyEnter: 'steer' | 'queue'
-  delegateEnabled: boolean
-  delegateMaxAgents: number
   sidebarCollapsed: boolean
   paletteOpen: boolean
+  pinned: string[]
+  archived: string[]
+  titleOverrides: Record<string, string>
   gridCols: number
 
   loadBackends: () => Promise<void>
@@ -208,7 +273,14 @@ interface AppState {
   reorderQueued: (sessionId: string, from: number, to: number) => void
   toggleSidebar: () => void
   setPaletteOpen: (open: boolean) => void
+  togglePin: (id: string) => void
+  archiveSession: (id: string) => void
+  unarchiveSession: (id: string) => void
+  renameSession: (id: string, title: string) => void
+  deleteSession: (summary: SessionSummary) => Promise<void>
+  copyLastReply: (sessionId?: string) => Promise<void>
   setGridCols: (n: number) => void
+  clearPlan: (sessionId?: string) => void
   answerPermission: (requestId: string, optionId: string | null, sessionId?: string) => Promise<void>
   setConfig: (configId: string, value: string, sessionId?: string) => Promise<void>
   setMode: (modeId: string, sessionId?: string) => Promise<void>
@@ -218,8 +290,8 @@ interface AppState {
   toggleFullscreen: () => Promise<void>
   setTheme: (t: Theme) => void
   setBusyEnter: (m: 'steer' | 'queue') => void
-  setDelegateEnabled: (v: boolean) => void
-  setDelegateMaxAgents: (n: number) => void
+  setDelegateEnabled: (sessionId: string, v: boolean) => void
+  setDelegateMaxAgents: (sessionId: string, n: number) => void
 }
 
 function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
@@ -269,6 +341,20 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
     d.subagents = list
     return copy
   }
+
+  const subagentLaunchOf = (tc: ToolCallInfo): { role: string; title: string; prompt?: string } | null => {
+    const ri: any = tc.rawInput
+    if (!ri || typeof ri !== 'object') return null
+    const role = typeof ri.subagent_type === 'string' && ri.subagent_type.trim() ? ri.subagent_type.trim() : ''
+    if (!role) return null
+    const prompt = typeof ri.prompt === 'string' ? ri.prompt : undefined
+    const title =
+      typeof ri.description === 'string' && ri.description.trim() ? ri.description.trim() : tc.title || role
+    return { role, title, prompt }
+  }
+
+  const subagentStateOf = (status: ToolCallInfo['status']): string =>
+    status === 'completed' ? 'idle' : status === 'failed' ? 'failed' : status === 'in_progress' ? 'running' : 'pending'
 
   for (const ev of batch) {
     if (ev.type === 'session_started') {
@@ -320,6 +406,16 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
       case 'tool_call': {
         const d = draftFor(ev.sessionId)!
         closeThoughtsInPlace(d.items)
+        const launch = subagentLaunchOf(ev.toolCall)
+        if (launch) {
+          const sub = subagentFor(d, `tool:${ev.toolCall.id}`)
+          sub.role = launch.role
+          sub.title = launch.title
+          if (launch.prompt) sub.prompt = launch.prompt
+          sub.state = subagentStateOf(ev.toolCall.status)
+          sub.updatedAt = Date.now()
+          break
+        }
         const idx = d.items.findIndex((it) => it.kind === 'tool' && it.toolCall.id === ev.toolCall.id)
         if (idx >= 0) {
           const t = d.items[idx] as Extract<Item, { kind: 'tool' }>
@@ -335,11 +431,19 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
         if (idx >= 0) {
           const t = d.items[idx] as Extract<Item, { kind: 'tool' }>
           d.items[idx] = { ...t, toolCall: { ...t.toolCall, ...ev.patch } }
+          break
+        }
+        const subId = `tool:${ev.toolCallId}`
+        if (d.subagents?.some((x) => x.id === subId)) {
+          const sub = subagentFor(d, subId)
+          if (ev.patch.status) sub.state = subagentStateOf(ev.patch.status)
+          sub.updatedAt = Date.now()
         }
         break
       }
       case 'plan': {
         const d = draftFor(ev.sessionId)!
+        d.plan = ev.entries
         const last = d.items[d.items.length - 1]
         if (last && last.kind === 'plan') {
           d.items[d.items.length - 1] = { ...last, entries: ev.entries }
@@ -461,10 +565,11 @@ export const useApp = create<AppState>((set, get) => ({
   fullscreen: false,
   theme: loadTheme(),
   busyEnter: loadBusyEnter(),
-  delegateEnabled: loadDelegateEnabled(),
-  delegateMaxAgents: loadDelegateMaxAgents(),
   sidebarCollapsed: loadSidebarCollapsed(),
   paletteOpen: false,
+  pinned: loadStringArray('agent-desk-pinned'),
+  archived: loadStringArray('agent-desk-archived'),
+  titleOverrides: loadStringMap('agent-desk-titles'),
   gridCols: loadGridCols(),
 
   async loadBackends() {
@@ -685,7 +790,7 @@ export const useApp = create<AppState>((set, get) => ({
     })
     const withHint = !cur.hintSent && t.length > 0
     let outbound = t
-    if (get().delegateEnabled && t.length > 0) outbound = withDelegation(t, get().delegateMaxAgents)
+    if (cur.delegateEnabled && t.length > 0) outbound = withDelegation(t, cur.delegateMaxAgents)
     if (withHint) outbound = `${outbound}\n\n${DATA_VIZ_HINT}`
     if (withHint) {
       set((s) => {
@@ -776,6 +881,138 @@ export const useApp = create<AppState>((set, get) => ({
     set({ paletteOpen: open })
   },
 
+  togglePin(id) {
+    set((s) => {
+      const pinned = s.pinned.includes(id) ? s.pinned.filter((x) => x !== id) : [id, ...s.pinned]
+      try {
+        localStorage.setItem('agent-desk-pinned', JSON.stringify(pinned))
+      } catch {
+        /* ignore */
+      }
+      return { pinned }
+    })
+  },
+
+  archiveSession(id) {
+    const st = get()
+    set((s) => {
+      const archived = s.archived.includes(id) ? s.archived : [...s.archived, id]
+      try {
+        localStorage.setItem('agent-desk-archived', JSON.stringify(archived))
+      } catch {
+        /* ignore */
+      }
+      const pinned = s.pinned.filter((x) => x !== id)
+      const sessions = { ...s.sessions }
+      delete sessions[id]
+      const order = s.order.filter((x) => x !== id)
+      return {
+        archived,
+        pinned,
+        sessions,
+        order,
+        activeId: s.activeId === id ? (order[order.length - 1] ?? null) : s.activeId
+      }
+    })
+    if (st.sessions[id]) window.agentApi.disposeSession(id).catch(() => {})
+  },
+
+  unarchiveSession(id) {
+    set((s) => {
+      const archived = s.archived.filter((x) => x !== id)
+      try {
+        localStorage.setItem('agent-desk-archived', JSON.stringify(archived))
+      } catch {
+        /* ignore */
+      }
+      return { archived }
+    })
+  },
+
+  renameSession(id, title) {
+    const t = title.trim()
+    set((s) => {
+      const titleOverrides = { ...s.titleOverrides }
+      if (t) titleOverrides[id] = t
+      else delete titleOverrides[id]
+      try {
+        localStorage.setItem('agent-desk-titles', JSON.stringify(titleOverrides))
+      } catch {
+        /* ignore */
+      }
+      const cur = s.sessions[id]
+      const sessions = cur ? { ...s.sessions, [id]: { ...cur, title: t || cur.title } } : s.sessions
+      const sidebarSessions = s.sidebarSessions.map((x) => (x.id === id ? { ...x, title: t || x.title } : x))
+      return { titleOverrides, sessions, sidebarSessions }
+    })
+  },
+
+  async deleteSession(summary) {
+    const label = get().titleOverrides[summary.id] || summary.title?.trim() || summary.id.slice(0, 8)
+    const ok = window.confirm(
+      `Delete "${label}"?\n\n` +
+        (summary.backend === 'commandcode'
+          ? 'This removes its transcript files from ~/.commandcode/projects.'
+          : 'This removes it from the session list in agent-desk.')
+    )
+    if (!ok) return
+    try {
+      if (summary.backend === 'commandcode') {
+        await window.agentApi.deleteSession(summary.backend, summary.id)
+      }
+    } catch (e) {
+      set({ toast: `Delete failed: ${String((e as Error)?.message ?? e)}` })
+    }
+    window.agentApi.disposeSession(summary.id).catch(() => {})
+    set((s) => {
+      const sessions = { ...s.sessions }
+      delete sessions[summary.id]
+      const order = s.order.filter((x) => x !== summary.id)
+      const pinned = s.pinned.filter((x) => x !== summary.id)
+      const archived = s.archived.filter((x) => x !== summary.id)
+      const titleOverrides = { ...s.titleOverrides }
+      delete titleOverrides[summary.id]
+      try {
+        localStorage.setItem('agent-desk-pinned', JSON.stringify(pinned))
+        localStorage.setItem('agent-desk-archived', JSON.stringify(archived))
+        localStorage.setItem('agent-desk-titles', JSON.stringify(titleOverrides))
+      } catch {
+        /* ignore */
+      }
+      return {
+        sessions,
+        order,
+        pinned,
+        archived,
+        titleOverrides,
+        activeId: s.activeId === summary.id ? (order[order.length - 1] ?? null) : s.activeId,
+        sidebarSessions: s.sidebarSessions.filter((x) => x.id !== summary.id)
+      }
+    })
+  },
+
+  async copyLastReply(sessionId) {
+    const sid = sessionId ?? get().activeId
+    if (!sid) return
+    const sess = get().sessions[sid]
+    if (!sess) return
+    const replies = sess.items.filter((it) => it.kind === 'assistant' && !it.streaming) as Array<{
+      kind: 'assistant'
+      text: string
+    }>
+    const last = replies[replies.length - 1]
+    if (!last || !last.text.trim()) {
+      set({ toast: 'No reply to copy yet' })
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(last.text)
+      set({ toast: 'Copied last reply' })
+    } catch (e) {
+      set({ toast: `Copy failed: ${String((e as Error)?.message ?? e)}` })
+    }
+  },
+
   setGridCols(n) {
     set({ gridCols: n })
     try {
@@ -783,6 +1020,16 @@ export const useApp = create<AppState>((set, get) => ({
     } catch {
       /* ignore */
     }
+  },
+
+  clearPlan(sessionId) {
+    const sid = sessionId ?? get().activeId
+    if (!sid) return
+    set((s) => {
+      const c = s.sessions[sid]
+      if (!c) return {}
+      return { sessions: { ...s.sessions, [sid]: { ...c, plan: undefined } } }
+    })
   },
 
   async cancel(sessionId) {
@@ -885,23 +1132,29 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
-  setDelegateEnabled(v) {
-    set({ delegateEnabled: v })
-    try {
-      localStorage.setItem('agent-desk-delegate-enabled', v ? '1' : '0')
-    } catch {
-      /* ignore */
-    }
+  setDelegateEnabled(sessionId, v) {
+    set((s) => {
+      const c = s.sessions[sessionId]
+      if (!c) return {}
+      return { sessions: { ...s.sessions, [sessionId]: { ...c, delegateEnabled: v } } }
+    })
+    const c = get().sessions[sessionId]
+    if (!c) return
+    delegatePrefs[sessionId] = { enabled: v, maxAgents: c.delegateMaxAgents }
+    saveDelegatePrefs()
   },
 
-  setDelegateMaxAgents(n) {
-    const v = Math.max(1, Math.min(20, Math.round(Number.isFinite(n) ? n : 4)))
-    set({ delegateMaxAgents: v })
-    try {
-      localStorage.setItem('agent-desk-delegate-max', String(v))
-    } catch {
-      /* ignore */
-    }
+  setDelegateMaxAgents(sessionId, n) {
+    const v = clampDelegateMax(n)
+    set((s) => {
+      const c = s.sessions[sessionId]
+      if (!c) return {}
+      return { sessions: { ...s.sessions, [sessionId]: { ...c, delegateMaxAgents: v } } }
+    })
+    const c = get().sessions[sessionId]
+    if (!c) return
+    delegatePrefs[sessionId] = { enabled: c.delegateEnabled, maxAgents: v }
+    saveDelegatePrefs()
   },
 
   handleEvent(ev) {
