@@ -92,6 +92,19 @@ export type AgentEvent =
   | { type: 'session_title'; sessionId: string; title: string }
   | { type: 'usage'; sessionId: string; used?: number; size?: number; cost?: number; currency?: string }
   | { type: 'turn_end'; sessionId: string; stopReason?: string }
+  | {
+      type: 'subagent_update'
+      sessionId: string
+      subagentId: string
+      title?: string
+      role?: string
+      description?: string
+      cwd?: string
+      state?: string
+      stopReason?: string
+    }
+  | { type: 'subagent_prompt'; sessionId: string; subagentId: string; text: string }
+  | { type: 'subagent_chunk'; sessionId: string; subagentId: string; text: string; thought?: boolean }
   | { type: 'error'; sessionId?: string; message: string }
 
 export interface CreateSessionOptions {

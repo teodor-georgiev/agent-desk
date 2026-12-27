@@ -1,4 +1,5 @@
 import { memo, useMemo, useState } from 'react'
+import { LruCache } from '../lib/lru'
 
 const PALETTE = [
   '#4a7fe8',
@@ -167,7 +168,7 @@ function fmtUnit(v: number, unit?: string): string {
   return `${n} ${unit}`
 }
 
-function niceTicks(lo: number, hi: number, want = 4): number[] {
+function niceTicks(lo: number, hi: number, want = 5): number[] {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1]
   if (lo === hi) {
     if (lo === 0) {
@@ -184,11 +185,12 @@ function niceTicks(lo: number, hi: number, want = 4): number[] {
   const mag = Math.pow(10, Math.floor(Math.log10(rawStep)))
   const step = ([1, 2, 2.5, 5, 10].find((m) => m * mag >= rawStep) ?? 10) * mag
   const start = Math.floor(lo / step) * step
+  const end = Math.ceil(hi / step) * step
   const ticks: number[] = []
-  for (let v = start; v <= hi + step * 0.5 && ticks.length < 12; v += step) {
+  for (let v = start; v <= end + step * 1e-6 && ticks.length < 14; v += step) {
     ticks.push(Math.round(v / step) * step)
   }
-  if (ticks.length === 0) ticks.push(lo, hi)
+  if (ticks.length === 0) ticks.push(start, end)
   return ticks
 }
 
@@ -255,11 +257,12 @@ function Cartesian({
   const isGrouped = (kind === 'grouped' || kind === 'grouped-bar') || (!isLine && !isStacked && series.length > 1)
 
   const n = labels.length
+  const showBarValues = !!showValues && !isStacked && !isLine && n * series.length <= 26
   const W = 640
   const H = isHBar ? Math.max(160, n * 26 + 48) : 240
   const left = isHBar ? Math.min(170, 26 + Math.max(...labels.map((l) => l.length), 1) * 6.4) : 50
-  const right = 16
-  const top = 10
+  const right = showBarValues && isHBar ? 54 : 16
+  const top = showBarValues && !isHBar ? 20 : 10
   const bottom = 26
   const plotW = Math.max(10, W - left - right)
   const plotH = Math.max(10, H - top - bottom)
@@ -285,7 +288,7 @@ function Cartesian({
     lo = Math.min(0, ...allVals)
     hi = Math.max(0, ...allVals)
   }
-  const ticks = niceTicks(lo, hi, 4)
+  const ticks = niceTicks(lo, hi, 5)
   lo = ticks[0]
   hi = ticks[ticks.length - 1]
   if (hi === lo) hi = lo + 1
@@ -300,7 +303,6 @@ function Cartesian({
   const centerY = (i: number): number => top + bandH * (i + 0.5)
 
   const labelStride = Math.max(1, Math.ceil(n / (isHBar ? 40 : 14)))
-  const showBarValues = !!showValues && !isStacked && !isLine && n * series.length <= 26
 
   return (
     <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="chart">
@@ -657,14 +659,29 @@ function Pie({
   )
 }
 
-export const ChartBlock = memo(function ChartBlock({ text }: { text: string }): React.JSX.Element {
-  const parsed = useMemo(() => {
-    const r = parseSpec(text)
-    if ('error' in r) return r
+type ParsedChart =
+  | { error: string }
+  | { spec: ChartSpec; labels: string[]; series: Series[] }
+
+const chartCache = new LruCache<string, ParsedChart>(60)
+
+function parseChart(text: string): ParsedChart {
+  const hit = chartCache.get(text)
+  if (hit !== undefined) return hit
+  const r = parseSpec(text)
+  let out: ParsedChart
+  if ('error' in r) {
+    out = r
+  } else {
     const norm = normalize(r.spec)
-    if ('error' in norm) return norm
-    return { spec: r.spec, ...norm }
-  }, [text])
+    out = 'error' in norm ? norm : { spec: r.spec, ...norm }
+  }
+  chartCache.set(text, out)
+  return out
+}
+
+export const ChartBlock = memo(function ChartBlock({ text }: { text: string }): React.JSX.Element {
+  const parsed = useMemo(() => parseChart(text), [text])
 
   if ('error' in parsed) {
     return (

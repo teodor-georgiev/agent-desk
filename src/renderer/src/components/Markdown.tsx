@@ -26,6 +26,7 @@ import xml from 'highlight.js/lib/languages/xml'
 import yaml from 'highlight.js/lib/languages/yaml'
 import { ChartBlock } from './ChartBlock'
 import { CsvBlock } from './CsvTable'
+import { LruCache } from '../lib/lru'
 
 hljs.registerLanguage('bash', bash)
 hljs.registerLanguage('c', c)
@@ -86,7 +87,17 @@ const FENCE_CLOSE_RE = /^\s*```\s*$/
 
 type Segment = { kind: 'md'; text: string } | { kind: 'chart' | 'csv'; body: string }
 
+const segmentsCache = new LruCache<string, Segment[]>(60)
+
 function splitSegments(text: string): Segment[] {
+  const hit = segmentsCache.get(text)
+  if (hit !== undefined) return hit
+  const segs = computeSegments(text)
+  segmentsCache.set(text, segs)
+  return segs
+}
+
+function computeSegments(text: string): Segment[] {
   const lines = text.split('\n')
   const segs: Segment[] = []
   let buf: string[] = []
@@ -130,17 +141,25 @@ interface MathItem {
   display: boolean
 }
 
+const katexCache = new LruCache<string, string>(300)
+
 function renderTex(tex: string, display: boolean): string {
+  const key = `${display ? 'D' : 'I'}${tex}`
+  const hit = katexCache.get(key)
+  if (hit !== undefined) return hit
+  let html: string
   try {
-    return katex.renderToString(tex, {
+    html = katex.renderToString(tex, {
       displayMode: display,
       throwOnError: false,
       strict: 'ignore',
       trust: false
     })
   } catch (e) {
-    return `<span class="math-error">${escapeHtml(String((e as Error).message))}</span>`
+    html = `<span class="math-error">${escapeHtml(String((e as Error).message))}</span>`
   }
+  katexCache.set(key, html)
+  return html
 }
 
 function protectMath(raw: string): { text: string; items: MathItem[] } {
@@ -220,7 +239,7 @@ function protectMath(raw: string): { text: string; items: MathItem[] } {
     }
 
     if (c === '$') {
-      if (raw.startsWith('$$', i + 1)) {
+      if (raw[i + 1] === '$') {
         const close = raw.indexOf('$$', i + 2)
         if (close !== -1) {
           pushMath(raw.slice(i + 2, close), true)
@@ -307,8 +326,18 @@ function enhanceTables(html: string): string {
   }
 }
 
+const mdCache = new LruCache<string, string>(80)
+
 function renderMd(raw: string): string {
   if (!raw.trim()) return ''
+  const hit = mdCache.get(raw)
+  if (hit !== undefined) return hit
+  const html = renderMdUncached(raw)
+  mdCache.set(raw, html)
+  return html
+}
+
+function renderMdUncached(raw: string): string {
   let text = raw
   let items: MathItem[] = []
   if (raw.includes('$') || raw.includes('\\')) {

@@ -34,6 +34,25 @@ function contentText(content: unknown): string {
   return ''
 }
 
+function contentTexts(content: unknown): string {
+  const out: string[] = []
+  const push = (c: unknown): void => {
+    if (!c) return
+    if (typeof c === 'string') {
+      out.push(c)
+      return
+    }
+    if (Array.isArray(c)) {
+      for (const x of c) push(x)
+      return
+    }
+    const text = contentText(c)
+    if (text) out.push(text)
+  }
+  push(content)
+  return out.filter((s) => s.trim().length > 0).join('\n')
+}
+
 function normalizeStatus(status: unknown): ToolCallInfo['status'] {
   if (status === 'in_progress' || status === 'completed' || status === 'failed' || status === 'pending') return status
   return 'pending'
@@ -204,7 +223,7 @@ export class AcpSession {
         try {
           const init: any = await ctx.request(methods.agent.initialize, {
             protocolVersion: PROTOCOL_VERSION,
-            clientCapabilities: {},
+            clientCapabilities: { subagents: {} },
             clientInfo: { name: 'agent-desk', version: '0.1.0' }
           } as any)
           this.agentInfo = init?.agentInfo ?? {}
@@ -334,9 +353,89 @@ export class AcpSession {
     }
   }
 
+  private childParent = new Map<string, string>()
+
+  private rootOf(sessionId: string): string {
+    let cur = sessionId
+    const seen = new Set<string>()
+    while (!seen.has(cur)) {
+      seen.add(cur)
+      const parent = this.childParent.get(cur)
+      if (!parent) break
+      cur = parent
+    }
+    return cur
+  }
+
   private handleUpdate(params: SessionNotification): void {
     const u: any = params.update
     const sid = params.sessionId
+    if (!u) return
+
+    // Subagent session (Claude Code RFD form + Codex): announcement and state updates.
+    if (u.sessionUpdate === 'subagent_update') {
+      const child = typeof u.sessionId === 'string' ? u.sessionId : ''
+      if (!child) return
+      if (child !== sid) this.childParent.set(child, sid)
+      const st: any = u.state
+      this.emit({
+        type: 'subagent_update',
+        sessionId: this.rootOf(sid),
+        subagentId: child,
+        title: typeof u.title === 'string' ? u.title : undefined,
+        role: typeof u.role === 'string' ? u.role : undefined,
+        description: typeof u.description === 'string' ? u.description : undefined,
+        cwd: typeof u.cwd === 'string' ? u.cwd : undefined,
+        state: typeof st === 'string' ? st : typeof st?.state === 'string' ? st.state : undefined,
+        stopReason: typeof st?.stopReason === 'string' ? st.stopReason : undefined
+      })
+      return
+    }
+    if (u.sessionUpdate === 'subagent_spawned') {
+      const child = String(u.subagentSessionId ?? u.sessionId ?? '')
+      if (!child) return
+      if (child !== sid) this.childParent.set(child, sid)
+      const root = this.rootOf(sid)
+      this.emit({
+        type: 'subagent_update',
+        sessionId: root,
+        subagentId: child,
+        title: typeof u.name === 'string' ? u.name : undefined,
+        role: typeof u.role === 'string' ? u.role : undefined,
+        description: typeof u.task === 'string' ? u.task : typeof u.description === 'string' ? u.description : undefined,
+        cwd: typeof u.cwd === 'string' ? u.cwd : undefined,
+        state: typeof u.state === 'string' ? u.state : typeof u.state?.state === 'string' ? u.state.state : 'running'
+      })
+      const prompt = contentTexts(u.prompt ?? u.content ?? '')
+      if (prompt) this.emit({ type: 'subagent_prompt', sessionId: root, subagentId: child, text: prompt })
+      return
+    }
+
+    // Updates from a child (subagent) session belong to its root session's subagent card.
+    if (this.childParent.has(sid)) {
+      const root = this.rootOf(sid)
+      switch (u.sessionUpdate) {
+        case 'agent_message_chunk': {
+          const text = contentText(u.content)
+          if (text) this.emit({ type: 'subagent_chunk', sessionId: root, subagentId: sid, text })
+          break
+        }
+        case 'agent_thought_chunk': {
+          const text = contentText(u.content)
+          if (text) this.emit({ type: 'subagent_chunk', sessionId: root, subagentId: sid, text, thought: true })
+          break
+        }
+        case 'session_message': {
+          const text = contentTexts(u.content)
+          if (text) this.emit({ type: 'subagent_prompt', sessionId: root, subagentId: sid, text })
+          break
+        }
+        default:
+          break
+      }
+      return
+    }
+
     switch (u?.sessionUpdate) {
       case 'agent_message_chunk': {
         const text = contentText(u.content)

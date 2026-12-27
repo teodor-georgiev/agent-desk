@@ -4,6 +4,8 @@ import { Markdown } from './Markdown'
 import { ToolCallCard } from './ToolCallCard'
 import { PermissionPrompt } from './PermissionPrompt'
 import { Composer } from './Composer'
+import { QueuePanel } from './QueuePanel'
+import { SubagentPanel } from './SubagentPanel'
 import { IconBrain, IconCheck, IconClose, IconFolderOpen, IconPlus, IconRotate } from './Icons'
 
 const PANE_MIME = 'application/x-agent-pane'
@@ -58,7 +60,16 @@ const ItemView = memo(function ItemView({ item }: { item: Item }): React.JSX.Ele
     case 'user':
       return (
         <div className="msg user">
-          <div className="user-bubble">{item.text}</div>
+          <div className="user-bubble">
+            {item.images && item.images.length > 0 ? (
+              <div className="user-images">
+                {item.images.map((src, i) => (
+                  <img key={i} src={src} alt="attachment" />
+                ))}
+              </div>
+            ) : null}
+            {item.text ? <span>{item.text}</span> : null}
+          </div>
         </div>
       )
     case 'assistant':
@@ -269,6 +280,8 @@ export function ChatView({
       }}
     >
       <SessionHeader session={session} />
+      <QueuePanel session={session} />
+      <SubagentPanel session={session} />
       <div
         className="transcript"
         ref={scrollRef}
@@ -299,7 +312,7 @@ export function ChatView({
         ))}
         <Composer
           session={session}
-          onSend={(t) => void sendPrompt(t, session.id)}
+          onSend={(t, imgs) => void sendPrompt(t, session.id, imgs)}
           onCancel={() => void cancel(session.id)}
           onConfig={(id, v) => void setConfig(id, v, session.id)}
           onMode={(id) => void setMode(id, session.id)}

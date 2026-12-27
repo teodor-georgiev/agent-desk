@@ -1,5 +1,6 @@
 import iconUrl from '../assets/icon.png'
-import { useApp } from '../store'
+import { effectiveGridCols, useApp } from '../store'
+import { IconRotate, IconSearch } from './Icons'
 
 function SunGlyph(): React.JSX.Element {
   return (
@@ -34,18 +35,53 @@ function ExitFullscreenGlyph(): React.JSX.Element {
   )
 }
 
+function SidebarGlyph(): React.JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </svg>
+  )
+}
+
+function GridGlyph(): React.JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="3" width="7.5" height="7.5" rx="1.5" />
+      <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5" />
+      <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5" />
+      <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5" />
+    </svg>
+  )
+}
+
 export function TopBar(): React.JSX.Element {
   const backends = useApp((s) => s.backends)
   const backend = useApp((s) => s.backend)
   const session = useApp((s) => (s.activeId ? s.sessions[s.activeId] : undefined))
   const theme = useApp((s) => s.theme)
   const fullscreen = useApp((s) => s.fullscreen)
+  const sidebarCollapsed = useApp((s) => s.sidebarCollapsed)
+  const gridCols = useApp((s) => s.gridCols)
+  const openCount = useApp((s) => s.order.length)
+  const busyCount = useApp((s) => Object.values(s.sessions).filter((x) => x.busy).length)
+  const effCols = effectiveGridCols(openCount, gridCols)
+  const effRows = Math.max(1, Math.ceil(openCount / effCols))
+  const gridOpts = [0, 1, 2, 3, 4]
+  const nextGridCols = gridOpts[(gridOpts.indexOf(gridCols) + 1) % gridOpts.length]
 
   const agent = backends.find((b) => b.id === (session?.backend ?? backend))
   const title = session?.title?.trim() || (session ? 'New session' : '')
 
   return (
     <header className="topbar">
+      <button
+        className="top-btn"
+        title={sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+        onClick={() => useApp.getState().toggleSidebar()}
+      >
+        <SidebarGlyph />
+      </button>
       <img className="topbar-logo" src={iconUrl} alt="" draggable={false} />
       <span className="topbar-name">agent-desk</span>
       {agent || session ? <span className="topbar-sep" /> : null}
@@ -63,7 +99,28 @@ export function TopBar(): React.JSX.Element {
           </>
         ) : null}
       </div>
+      {busyCount > 0 ? (
+        <span className="topbar-busy" title={`${busyCount} session${busyCount > 1 ? 's' : ''} working`}>
+          <IconRotate size={12} className="spin" />
+          {busyCount > 1 ? busyCount : 'Working'}
+        </span>
+      ) : null}
       <div className="topbar-actions">
+        <button
+          className="top-btn top-btn-wide"
+          title={`Grid layout: ${effCols}×${effRows}${gridCols === 0 ? ' (auto)' : ''} — click to change columns`}
+          onClick={() => useApp.getState().setGridCols(nextGridCols)}
+        >
+          <GridGlyph />
+          <span className="top-btn-label">{effCols}×{effRows}</span>
+        </button>
+        <button
+          className="top-btn"
+          title="Command palette (Ctrl+K)"
+          onClick={() => useApp.getState().setPaletteOpen(true)}
+        >
+          <IconSearch size={14} />
+        </button>
         <button
           className="top-btn"
           title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}

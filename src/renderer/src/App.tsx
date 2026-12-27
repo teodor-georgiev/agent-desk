@@ -1,15 +1,18 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Sidebar } from './components/Sidebar'
 import { ChatView } from './components/ChatView'
 import { TopBar } from './components/TopBar'
-import { useApp } from './store'
+import { CommandPalette } from './components/CommandPalette'
+import { effectiveGridCols, useApp } from './store'
 import type { BackendId, SessionSummary } from '../../shared/types'
 
 const SESSION_MIME = 'application/x-agent-session'
-const PANE_MIN_W = 340
 const STORED_TABS_KEY = 'agent-desk-open-tabs'
 const STORED_ACTIVE_KEY = 'agent-desk-active-tab'
-const STORED_WEIGHTS_KEY = 'agent-desk-pane-weights'
+const STORED_COL_W_KEY = 'agent-desk-grid-col-weights'
+const STORED_ROW_W_KEY = 'agent-desk-grid-row-weights'
+const COL_MIN_W = 220
+const ROW_MIN_H = 150
 
 interface StoredTab {
   id: string
@@ -31,32 +34,67 @@ function loadStoredTabs(): StoredTab[] {
   }
 }
 
-function loadStoredWeights(): Record<string, number> {
+function loadStoredArr(key: string): number[] {
   try {
-    const raw = localStorage.getItem(STORED_WEIGHTS_KEY)
-    if (!raw) return {}
-    const obj = JSON.parse(raw)
-    return obj && typeof obj === 'object' ? (obj as Record<string, number>) : {}
+    const raw = localStorage.getItem(key)
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? arr.filter((v): v is number => typeof v === 'number' && isFinite(v) && v > 0) : []
   } catch {
-    return {}
+    return []
   }
+}
+
+function fitWeights(arr: number[], len: number): number[] {
+  const out: number[] = []
+  for (let i = 0; i < len; i++) out.push(arr[i] ?? 1)
+  return out
 }
 
 export default function App(): React.JSX.Element {
   const toast = useApp((s) => s.toast)
   const setToast = useApp((s) => s.setToast)
   const panes = useApp((s) => s.order)
-  const [weights, setWeights] = useState<Record<string, number>>(loadStoredWeights)
+  const sidebarCollapsed = useApp((s) => s.sidebarCollapsed)
+  const gridColsPref = useApp((s) => s.gridCols)
+  const [colW, setColW] = useState<number[]>(() => loadStoredArr(STORED_COL_W_KEY))
+  const [rowW, setRowW] = useState<number[]>(() => loadStoredArr(STORED_ROW_W_KEY))
   const restoringRef = useRef(false)
   const readyToPersistRef = useRef(false)
 
+  const n = panes.length
+  const cols = effectiveGridCols(n, gridColsPref)
+  const rows = Math.max(1, Math.ceil(n / cols))
+  const colWeights = fitWeights(colW, cols)
+  const rowWeights = fitWeights(rowW, rows)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        const st = useApp.getState()
+        st.setPaletteOpen(!st.paletteOpen)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   useEffect(() => {
     try {
-      localStorage.setItem(STORED_WEIGHTS_KEY, JSON.stringify(weights))
+      localStorage.setItem(STORED_COL_W_KEY, JSON.stringify(colW))
     } catch {
       /* ignore */
     }
-  }, [weights])
+  }, [colW])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORED_ROW_W_KEY, JSON.stringify(rowW))
+    } catch {
+      /* ignore */
+    }
+  }, [rowW])
 
   useEffect(() => {
     let last = ''
@@ -88,30 +126,66 @@ export default function App(): React.JSX.Element {
     return unsub
   }, [])
 
-  const startResize = (e: React.MouseEvent, leftId: string, rightId: string): void => {
+  const startColResize = (e: React.MouseEvent, boundary: number): void => {
     e.preventDefault()
-    const row = (e.currentTarget as HTMLElement).parentElement
-    if (!row) return
-    const leftEl = row.querySelector<HTMLElement>(`[data-session-id="${leftId}"]`)
-    const rightEl = row.querySelector<HTMLElement>(`[data-session-id="${rightId}"]`)
+    const root = (e.currentTarget as HTMLElement).parentElement
+    if (!root) return
+    const leftEl = root.querySelector<HTMLElement>(`[data-session-id="${panes[boundary]}"]`)
+    const rightEl = root.querySelector<HTMLElement>(`[data-session-id="${panes[boundary + 1]}"]`)
     if (!leftEl || !rightEl) return
     const l0 = leftEl.getBoundingClientRect().width
     const r0 = rightEl.getBoundingClientRect().width
     const room = l0 + r0
-    const pairWeight = (weights[leftId] ?? 1) + (weights[rightId] ?? 1)
+    const pair = colWeights[boundary] + colWeights[boundary + 1]
     const startX = e.clientX
     const onMove = (ev: MouseEvent): void => {
-      const dx = ev.clientX - startX
-      const newL = Math.min(Math.max(l0 + dx, PANE_MIN_W), room - PANE_MIN_W)
-      const wl = pairWeight * (newL / room)
-      setWeights((w) => ({ ...w, [leftId]: wl, [rightId]: pairWeight - wl }))
+      const newL = Math.min(Math.max(l0 + ev.clientX - startX, COL_MIN_W), room - COL_MIN_W)
+      const wl = pair * (newL / room)
+      setColW(() => {
+        const next = [...colWeights]
+        next[boundary] = wl
+        next[boundary + 1] = pair - wl
+        return next
+      })
     }
     const onUp = (): void => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
-      document.body.classList.remove('resizing')
+      document.body.classList.remove('resizing', 'resizing-col')
     }
-    document.body.classList.add('resizing')
+    document.body.classList.add('resizing', 'resizing-col')
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  const startRowResize = (e: React.MouseEvent, boundary: number): void => {
+    e.preventDefault()
+    const root = (e.currentTarget as HTMLElement).parentElement
+    if (!root) return
+    const topEl = root.querySelector<HTMLElement>(`[data-session-id="${panes[boundary * cols]}"]`)
+    const bottomEl = root.querySelector<HTMLElement>(`[data-session-id="${panes[(boundary + 1) * cols]}"]`)
+    if (!topEl || !bottomEl) return
+    const t0 = topEl.getBoundingClientRect().height
+    const b0 = bottomEl.getBoundingClientRect().height
+    const room = t0 + b0
+    const pair = rowWeights[boundary] + rowWeights[boundary + 1]
+    const startY = e.clientY
+    const onMove = (ev: MouseEvent): void => {
+      const newT = Math.min(Math.max(t0 + ev.clientY - startY, ROW_MIN_H), room - ROW_MIN_H)
+      const wt = pair * (newT / room)
+      setRowW(() => {
+        const next = [...rowWeights]
+        next[boundary] = wt
+        next[boundary + 1] = pair - wt
+        return next
+      })
+    }
+    const onUp = (): void => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.classList.remove('resizing', 'resizing-row')
+    }
+    document.body.classList.add('resizing', 'resizing-row')
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }
@@ -172,10 +246,16 @@ export default function App(): React.JSX.Element {
   return (
     <div className="app">
       <TopBar />
-      <div className="app-body">
+      <div className={`app-body${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
         <Sidebar />
         <div
           className="panes"
+          style={{
+            gridTemplateColumns:
+              cols === 1 ? 'minmax(0, 1fr)' : colWeights.map((w) => `minmax(0, ${w.toFixed(4)}fr)`).join(' 6px '),
+            gridTemplateRows:
+              rows === 1 ? 'minmax(0, 1fr)' : rowWeights.map((w) => `minmax(0, ${w.toFixed(4)}fr)`).join(' 6px ')
+          }}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes(SESSION_MIME)) {
             e.preventDefault()
@@ -197,21 +277,37 @@ export default function App(): React.JSX.Element {
         {panes.length === 0 ? (
           <ChatView sessionId={null} />
         ) : (
-          panes.map((id, i) => (
-            <Fragment key={id}>
-              {i > 0 ? (
-                <div
-                  className="pane-resizer"
-                  title="Drag to resize"
-                  onMouseDown={(e) => startResize(e, panes[i - 1], id)}
-                />
-              ) : null}
-              <ChatView sessionId={id} style={{ flexGrow: weights[id] ?? 1 }} />
-            </Fragment>
-          ))
+          <>
+            {panes.map((id, i) => (
+              <ChatView
+                key={id}
+                sessionId={id}
+                style={{ gridColumn: 2 * (i % cols) + 1, gridRow: 2 * Math.floor(i / cols) + 1 }}
+              />
+            ))}
+            {Array.from({ length: Math.max(0, cols - 1) }, (_, i) => (
+              <div
+                key={`colres-${i}`}
+                className="grid-resizer col"
+                title="Drag to resize columns"
+                style={{ gridColumn: 2 * (i + 1), gridRow: '1 / -1' }}
+                onMouseDown={(e) => startColResize(e, i)}
+              />
+            ))}
+            {Array.from({ length: Math.max(0, rows - 1) }, (_, j) => (
+              <div
+                key={`rowres-${j}`}
+                className="grid-resizer row"
+                title="Drag to resize rows"
+                style={{ gridColumn: '1 / -1', gridRow: 2 * (j + 1) }}
+                onMouseDown={(e) => startRowResize(e, j)}
+              />
+            ))}
+          </>
         )}
         </div>
       </div>
+      <CommandPalette />
       {toast ? (
         <div className="toast" onClick={() => setToast(null)}>
           {toast}

@@ -1,4 +1,5 @@
 import { memo, useMemo } from 'react'
+import { LruCache } from '../lib/lru'
 
 function detectDelimiter(header: string): string {
   const counts: Record<string, number> = {
@@ -91,21 +92,38 @@ function isNumericCell(v: string): boolean {
   return /^[-+]?[$€£¥]?\s?\d[\d,._]*\s?(%|€|\$|£)?$/.test(s) || /^[-+]?\d+(\.\d+)?e[-+]?\d+$/i.test(s)
 }
 
-export const CsvBlock = memo(function CsvBlock({ text }: { text: string }): React.JSX.Element | null {
-  const table = useMemo(() => {
-    const lines = text.replace(/^\s+/, '')
-    if (!lines.trim()) return null
-    const firstLine = lines.split(/\r?\n/, 1)[0]
+interface ParsedCsv {
+  head: string[]
+  body: string[][]
+  numericCols: boolean[]
+}
+
+const csvCache = new LruCache<string, ParsedCsv | null>(60)
+
+function parseTable(text: string): ParsedCsv | null {
+  const hit = csvCache.get(text)
+  if (hit !== undefined) return hit
+  let out: ParsedCsv | null = null
+  const trimmed = text.replace(/^\s+/, '')
+  if (trimmed.trim()) {
+    const firstLine = trimmed.split(/\r?\n/, 1)[0]
     const delim = detectDelimiter(firstLine)
     const rows = parseDelimited(text, delim)
-    if (rows.length === 0) return null
-    const [head, ...body] = rows
-    const numericCols = head.map((_, ci) => {
-      const vals = body.map((r) => r[ci] ?? '').filter((v) => v.trim().length > 0)
-      return vals.length > 0 && vals.every(isNumericCell)
-    })
-    return { head, body, numericCols }
-  }, [text])
+    if (rows.length > 0) {
+      const [head, ...body] = rows
+      const numericCols = head.map((_, ci) => {
+        const vals = body.map((r) => r[ci] ?? '').filter((v) => v.trim().length > 0)
+        return vals.length > 0 && vals.every(isNumericCell)
+      })
+      out = { head, body, numericCols }
+    }
+  }
+  csvCache.set(text, out)
+  return out
+}
+
+export const CsvBlock = memo(function CsvBlock({ text }: { text: string }): React.JSX.Element | null {
+  const table = useMemo(() => parseTable(text), [text])
 
   if (!table) return null
   const { head, body, numericCols } = table

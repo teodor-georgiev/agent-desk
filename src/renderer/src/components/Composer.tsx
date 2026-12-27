@@ -52,6 +52,10 @@ export function Composer({
   const [filter, setFilter] = useState('')
   const busyEnter = useApp((s) => s.busyEnter)
   const setBusyEnter = useApp((s) => s.setBusyEnter)
+  const delegateEnabled = useApp((s) => s.delegateEnabled)
+  const delegateMaxAgents = useApp((s) => s.delegateMaxAgents)
+  const setDelegateEnabled = useApp((s) => s.setDelegateEnabled)
+  const setDelegateMaxAgents = useApp((s) => s.setDelegateMaxAgents)
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -187,11 +191,20 @@ export function Composer({
         </div>
       ) : null}
 
-      {session.busy && (session.pendingSteer || (session.queue && session.queue.length > 0)) ? (
-        <div className="queue-note">
-          {session.pendingSteer
-            ? `Steering: ${session.pendingSteer}`
-            : `${session.queue!.length} queued · ${session.queue![0].slice(0, 80)}`}
+      {attachments.length > 0 ? (
+        <div className="attach-row">
+          {attachments.map((a, i) => (
+            <div className="attach-chip" key={i} title={a.name}>
+              <img src={`data:${a.mimeType};base64,${a.data}`} alt={a.name} />
+              <button
+                className="attach-remove"
+                title="Remove"
+                onClick={() => setAttachments((arr) => arr.filter((_, j) => j !== i))}
+              >
+                <IconClose size={10} />
+              </button>
+            </div>
+          ))}
         </div>
       ) : null}
 
@@ -222,10 +235,43 @@ export function Composer({
               <IconPlus size={16} />
             </button>
           ) : null}
+          <button
+            className="pill icon-pill"
+            disabled={session.busy}
+            onClick={() => void attach()}
+            title={session.busy ? 'Attach images after this turn finishes' : 'Attach images'}
+          >
+            <IconPaperclip size={15} />
+          </button>
           <button className="pill" onClick={() => setMenu(menu === 'mode' ? null : 'mode')} title="Permissions">
             <ModeIcon mode={activeMode?.id ?? currentMode} size={14} />
             {modeLabel(activeMode?.id ?? currentMode, activeMode?.name)}
           </button>
+          <button
+            className={`pill${delegateEnabled ? ' pill-active' : ''}`}
+            title={
+              delegateEnabled
+                ? `Delegation mode ON: prompts tell the agent to delegate to up to ${delegateMaxAgents} subagents in parallel. Click to turn off.`
+                : 'Delegation mode: tell the agent to split the task across subagents (max count with the slider).'
+            }
+            onClick={() => setDelegateEnabled(!delegateEnabled)}
+          >
+            ⚡ Delegate
+          </button>
+          {delegateEnabled ? (
+            <label className="delegate-range" title={`Max concurrent subagents: ${delegateMaxAgents}`}>
+              <input
+                type="range"
+                min={1}
+                max={20}
+                step={1}
+                value={delegateMaxAgents}
+                onChange={(e) => setDelegateMaxAgents(Number(e.target.value))}
+                onMouseDown={(e) => e.stopPropagation()}
+              />
+              <span className="delegate-num">{delegateMaxAgents}</span>
+            </label>
+          ) : null}
           {session.busy ? (
             <button
               className="pill"
@@ -267,7 +313,12 @@ export function Composer({
               </button>
             </>
           ) : (
-            <button className="send-btn" onClick={send} disabled={!text.trim()} title="Send">
+            <button
+              className="send-btn"
+              onClick={send}
+              disabled={!text.trim() && attachments.length === 0}
+              title="Send"
+            >
               <IconArrowUp size={15} />
             </button>
           )}

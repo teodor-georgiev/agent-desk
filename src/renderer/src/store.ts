@@ -27,6 +27,19 @@ export interface PendingPermission {
   options: PermissionOption[]
 }
 
+export interface SubagentState {
+  id: string
+  title?: string
+  role?: string
+  description?: string
+  cwd?: string
+  prompt?: string
+  state?: string
+  stopReason?: string
+  text?: string
+  updatedAt?: number
+}
+
 export interface SessionState {
   id: string
   backend: BackendId
@@ -37,12 +50,25 @@ export interface SessionState {
   busy: boolean
   queue: string[]
   pendingSteer?: string
+  subagents?: SubagentState[]
   stopReason?: string
   configOptions: ConfigOptionView[]
   modes: ModesView | null
   pendingPermissions: PendingPermission[]
   usage?: { used?: number; size?: number; cost?: number; currency?: string }
+  hintSent?: boolean
 }
+
+const DATA_VIZ_HINT =
+  '[agent-desk chat UI] This chat renders rich visuals natively. When showing data, you may include: ' +
+  'a fenced code block with language `chart` containing a JSON chart spec: ' +
+  '{"type":"bar|hbar|grouped|stacked|line|area|pie|donut","title":"...","subtitle":"...","unit":"..."} ' +
+  'plus either "data":[{"label":"A","value":10,"color":"#4a7fe8"},...] (simple bar/hbar/pie/donut; ' +
+  'optional "colors":[...] or per-item "color") or "labels":[...] with "series":[{"name":"...","values":[...],"color":"#..."},...] ' +
+  '(grouped/stacked/line/area); optional "showValues":true; ' +
+  'a fenced code block with language `csv` (first row is the header) renders as a styled table; ' +
+  'LaTeX math renders via $inline$ and $$display$$ (or \\(...\\) / \\[...\\]); markdown pipe tables render as styled tables. ' +
+  'Prefer these over ASCII art when presenting data.'
 
 let seq = 0
 const nid = (): string => `i${++seq}`
@@ -75,6 +101,62 @@ function loadSidebarCollapsed(): boolean {
   }
 }
 
+function loadGridCols(): number {
+  try {
+    const v = Number(localStorage.getItem('agent-desk-grid-cols'))
+    if (Number.isInteger(v) && v >= 0 && v <= 4) return v
+  } catch {
+    /* ignore */
+  }
+  return 0
+}
+
+function loadDelegateEnabled(): boolean {
+  try {
+    return localStorage.getItem('agent-desk-delegate-enabled') === '1'
+  } catch {
+    /* ignore */
+  }
+  return false
+}
+
+function loadDelegateMaxAgents(): number {
+  try {
+    const v = Number(localStorage.getItem('agent-desk-delegate-max'))
+    if (Number.isFinite(v) && v >= 1 && v <= 20) return Math.round(v)
+  } catch {
+    /* ignore */
+  }
+  return 4
+}
+
+function delegationDirective(maxAgents: number): string {
+  return (
+    '[agent-desk · delegation mode]\n' +
+    'Do not do all the work alone. Split this task and delegate independent parts to subagents in parallel using your native subagent tool ' +
+    '(Claude Code: the Task tool with an appropriate subagent_type; Codex: spawn subagents; Command Code: the agent/subagent tool). ' +
+    `Run at most ${maxAgents} subagents concurrently (hard limit ${maxAgents}; fewer if the task has fewer independent parts). ` +
+    'Give each subagent a complete, self-contained prompt with a disjoint scope; avoid duplicate work across them; ' +
+    'then wait for their results, verify them yourself, and integrate them.'
+  )
+}
+
+function withDelegation(text: string, maxAgents: number): string {
+  return `${delegationDirective(maxAgents)}\n\n${text}`
+}
+
+export function autoGridCols(n: number): number {
+  if (n <= 1) return 1
+  if (n <= 4) return 2
+  if (n <= 9) return 3
+  return 4
+}
+
+export function effectiveGridCols(n: number, pref: number): number {
+  if (n <= 0) return 1
+  return pref > 0 ? Math.min(pref, n) : autoGridCols(n)
+}
+
 function closeThoughts(items: Item[]): Item[] {
   return items.map((it) =>
     it.kind === 'thought' && it.streaming
@@ -101,8 +183,11 @@ interface AppState {
   fullscreen: boolean
   theme: Theme
   busyEnter: 'steer' | 'queue'
+  delegateEnabled: boolean
+  delegateMaxAgents: number
   sidebarCollapsed: boolean
   paletteOpen: boolean
+  gridCols: number
 
   loadBackends: () => Promise<void>
   setBackend: (b: BackendId) => void
@@ -120,8 +205,10 @@ interface AppState {
   flushSession: (sessionId: string) => Promise<void>
   removeQueued: (sessionId: string, index: number) => void
   promoteQueued: (sessionId: string, index: number) => Promise<void>
+  reorderQueued: (sessionId: string, from: number, to: number) => void
   toggleSidebar: () => void
   setPaletteOpen: (open: boolean) => void
+  setGridCols: (n: number) => void
   answerPermission: (requestId: string, optionId: string | null, sessionId?: string) => Promise<void>
   setConfig: (configId: string, value: string, sessionId?: string) => Promise<void>
   setMode: (modeId: string, sessionId?: string) => Promise<void>
@@ -131,6 +218,8 @@ interface AppState {
   toggleFullscreen: () => Promise<void>
   setTheme: (t: Theme) => void
   setBusyEnter: (m: 'steer' | 'queue') => void
+  setDelegateEnabled: (v: boolean) => void
+  setDelegateMaxAgents: (n: number) => void
 }
 
 function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
@@ -164,6 +253,21 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
         items[i] = { ...it, streaming: false, durationMs: Date.now() - (it.startedAt ?? Date.now()) }
       }
     }
+  }
+
+  const subagentFor = (d: SessionState, id: string): SubagentState => {
+    const list = [...(d.subagents ?? [])]
+    const idx = list.findIndex((x) => x.id === id)
+    if (idx < 0) {
+      const created: SubagentState = { id }
+      list.push(created)
+      d.subagents = list
+      return created
+    }
+    const copy = { ...list[idx] }
+    list[idx] = copy
+    d.subagents = list
+    return copy
   }
 
   for (const ev of batch) {
@@ -278,6 +382,35 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
         d.usage = { used: ev.used, size: ev.size, cost: ev.cost, currency: ev.currency }
         break
       }
+      case 'subagent_update': {
+        const d = draftFor(ev.sessionId)!
+        const sub = subagentFor(d, ev.subagentId)
+        if (ev.title !== undefined) sub.title = ev.title
+        if (ev.role !== undefined) sub.role = ev.role
+        if (ev.description !== undefined) sub.description = ev.description
+        if (ev.cwd !== undefined) sub.cwd = ev.cwd
+        if (ev.state !== undefined) sub.state = ev.state
+        if (ev.stopReason !== undefined) sub.stopReason = ev.stopReason
+        sub.updatedAt = Date.now()
+        break
+      }
+      case 'subagent_prompt': {
+        const d = draftFor(ev.sessionId)!
+        const sub = subagentFor(d, ev.subagentId)
+        sub.prompt = ev.text
+        sub.updatedAt = Date.now()
+        break
+      }
+      case 'subagent_chunk': {
+        const d = draftFor(ev.sessionId)!
+        const sub = subagentFor(d, ev.subagentId)
+        if (!ev.thought) {
+          const prev = sub.text ?? ''
+          sub.text = (prev + ev.text).slice(-1200)
+        }
+        sub.updatedAt = Date.now()
+        break
+      }
       case 'turn_end': {
         const d = draftFor(ev.sessionId)!
         closeThoughtsInPlace(d.items)
@@ -328,8 +461,11 @@ export const useApp = create<AppState>((set, get) => ({
   fullscreen: false,
   theme: loadTheme(),
   busyEnter: loadBusyEnter(),
+  delegateEnabled: loadDelegateEnabled(),
+  delegateMaxAgents: loadDelegateMaxAgents(),
   sidebarCollapsed: loadSidebarCollapsed(),
   paletteOpen: false,
+  gridCols: loadGridCols(),
 
   async loadBackends() {
     try {
@@ -547,7 +683,18 @@ export const useApp = create<AppState>((set, get) => ({
         }
       }
     })
-    window.agentApi.prompt(sid, t, hasImages ? images : undefined).catch(() => {})
+    const withHint = !cur.hintSent && t.length > 0
+    let outbound = t
+    if (get().delegateEnabled && t.length > 0) outbound = withDelegation(t, get().delegateMaxAgents)
+    if (withHint) outbound = `${outbound}\n\n${DATA_VIZ_HINT}`
+    if (withHint) {
+      set((s) => {
+        const c = s.sessions[sid]
+        if (!c) return {}
+        return { sessions: { ...s.sessions, [sid]: { ...c, hintSent: true } } }
+      })
+    }
+    window.agentApi.prompt(sid, outbound, hasImages ? images : undefined).catch(() => {})
   },
 
   async flushSession(sid) {
@@ -602,6 +749,19 @@ export const useApp = create<AppState>((set, get) => ({
     if (after && !after.busy) void get().flushSession(sessionId)
   },
 
+  reorderQueued(sessionId, from, to) {
+    set((s) => {
+      const c = s.sessions[sessionId]
+      if (!c) return {}
+      const q = [...(c.queue ?? [])]
+      if (from < 0 || from >= q.length) return {}
+      const [item] = q.splice(from, 1)
+      const idx = Math.max(0, Math.min(to, q.length))
+      q.splice(idx, 0, item)
+      return { sessions: { ...s.sessions, [sessionId]: { ...c, queue: q } } }
+    })
+  },
+
   toggleSidebar() {
     const next = !get().sidebarCollapsed
     set({ sidebarCollapsed: next })
@@ -614,6 +774,15 @@ export const useApp = create<AppState>((set, get) => ({
 
   setPaletteOpen(open) {
     set({ paletteOpen: open })
+  },
+
+  setGridCols(n) {
+    set({ gridCols: n })
+    try {
+      localStorage.setItem('agent-desk-grid-cols', String(n))
+    } catch {
+      /* ignore */
+    }
   },
 
   async cancel(sessionId) {
@@ -711,6 +880,25 @@ export const useApp = create<AppState>((set, get) => ({
     set({ busyEnter: m })
     try {
       localStorage.setItem('agent-desk-busy-enter', m)
+    } catch {
+      /* ignore */
+    }
+  },
+
+  setDelegateEnabled(v) {
+    set({ delegateEnabled: v })
+    try {
+      localStorage.setItem('agent-desk-delegate-enabled', v ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  },
+
+  setDelegateMaxAgents(n) {
+    const v = Math.max(1, Math.min(20, Math.round(Number.isFinite(n) ? n : 4)))
+    set({ delegateMaxAgents: v })
+    try {
+      localStorage.setItem('agent-desk-delegate-max', String(v))
     } catch {
       /* ignore */
     }
