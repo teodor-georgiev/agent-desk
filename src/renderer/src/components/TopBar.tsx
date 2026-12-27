@@ -55,6 +55,15 @@ function GridGlyph(): React.JSX.Element {
   )
 }
 
+function TerminalGlyph(): React.JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M7 9.5l3 2.5-3 2.5M12.5 15H17" />
+    </svg>
+  )
+}
+
 export function TopBar(): React.JSX.Element {
   const backends = useApp((s) => s.backends)
   const backend = useApp((s) => s.backend)
@@ -62,6 +71,7 @@ export function TopBar(): React.JSX.Element {
   const theme = useApp((s) => s.theme)
   const fullscreen = useApp((s) => s.fullscreen)
   const sidebarCollapsed = useApp((s) => s.sidebarCollapsed)
+  const terminalOpen = useApp((s) => s.terminalOpen)
   const gridCols = useApp((s) => s.gridCols)
   const openCount = useApp((s) => s.order.length)
   const busyCount = useApp((s) => Object.values(s.sessions).filter((x) => x.busy).length)
@@ -120,6 +130,13 @@ export function TopBar(): React.JSX.Element {
           onClick={() => useApp.getState().setPaletteOpen(true)}
         >
           <IconSearch size={14} />
+        </button>
+        <button
+          className={`top-btn ${terminalOpen ? 'active' : ''}`}
+          title={terminalOpen ? 'Hide terminal (Ctrl+`)' : 'Show terminal (Ctrl+`)'}
+          onClick={() => useApp.getState().toggleTerminal()}
+        >
+          <TerminalGlyph />
         </button>
         <button
           className="top-btn"

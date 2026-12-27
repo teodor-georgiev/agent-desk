@@ -4,6 +4,7 @@ import { ChatView } from './components/ChatView'
 import { TopBar } from './components/TopBar'
 import { CommandPalette } from './components/CommandPalette'
 import { ProjectPanel } from './components/ProjectPanel'
+import { TerminalPanel } from './components/TerminalPanel'
 import { effectiveGridCols, useApp } from './store'
 import type { BackendId, SessionSummary } from '../../shared/types'
 
@@ -57,6 +58,7 @@ export default function App(): React.JSX.Element {
   const setToast = useApp((s) => s.setToast)
   const panes = useApp((s) => s.order)
   const sidebarCollapsed = useApp((s) => s.sidebarCollapsed)
+  const terminalOpen = useApp((s) => s.terminalOpen)
   const gridColsPref = useApp((s) => s.gridCols)
   const [colW, setColW] = useState<number[]>(() => loadStoredArr(STORED_COL_W_KEY))
   const [rowW, setRowW] = useState<number[]>(() => loadStoredArr(STORED_ROW_W_KEY))
@@ -79,6 +81,10 @@ export default function App(): React.JSX.Element {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault()
         useApp.getState().toggleSidebar()
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === '`' || e.code === 'Backquote')) {
+        e.preventDefault()
+        useApp.getState().toggleTerminal()
       }
     }
     window.addEventListener('keydown', onKey)
@@ -314,6 +320,7 @@ export default function App(): React.JSX.Element {
           </>
         )}
         </div>
+        {terminalOpen ? <TerminalPanel /> : null}
       </div>
       <CommandPalette />
       <ProjectPanel />

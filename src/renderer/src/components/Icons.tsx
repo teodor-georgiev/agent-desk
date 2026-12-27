@@ -489,9 +489,11 @@ export function BrandIcon({ value, label, size = 14, className }: { value: strin
 }
 
 export function ModeIcon({ mode, size = 14 }: { mode?: string; size?: number }): React.JSX.Element {
-  if (mode === 'auto-accept') return <IconModeAutoAccept size={size} />
+  if (mode === 'auto-accept' || mode === 'acceptEdits') return <IconModeAutoAccept size={size} />
   if (mode === 'plan') return <IconModePlan size={size} />
-  if (mode === 'bypass') return <IconModeFullAccess size={size} />
+  if (mode === 'bypass' || mode === 'bypassPermissions' || mode === 'agent-full-access') {
+    return <IconModeFullAccess size={size} />
+  }
   return <IconModeDefault size={size} />
 }
 

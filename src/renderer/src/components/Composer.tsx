@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useApp, type SessionState } from '../store'
 import type { AttachmentImage } from '../../../shared/types'
 import {
@@ -12,12 +12,19 @@ import {
   ModeIcon
 } from './Icons'
 
+const INPUT_MAX_H = 220
+
 const MODE_LABELS: Record<string, string> = {
   default: 'Standard',
   'auto-accept': 'Accept edits',
+  acceptEdits: 'Accept edits',
   plan: 'Plan',
   'dont-ask': "Don't ask",
-  bypass: 'Full access'
+  dontAsk: "Don't ask",
+  auto: 'Auto',
+  bypass: 'Full access',
+  bypassPermissions: 'Full access',
+  'agent-full-access': 'Full access'
 }
 
 function modeLabel(id: string | undefined, name?: string): string {
@@ -29,6 +36,23 @@ function effortLabel(value: string): string {
   if (value === 'off') return 'Default'
   if (value === 'xhigh') return 'xHigh'
   return value.charAt(0).toUpperCase() + value.slice(1)
+}
+
+function StarGlyph({ filled = false }: { filled?: boolean }): React.JSX.Element {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M12 3.5l2.6 5.27 5.82.85-4.21 4.1.99 5.79L12 16.78l-5.2 2.73.99-5.79-4.21-4.1 5.82-.85L12 3.5z" />
+    </svg>
+  )
 }
 
 export function Composer({
@@ -52,10 +76,15 @@ export function Composer({
   const [filter, setFilter] = useState('')
   const busyEnter = useApp((s) => s.busyEnter)
   const setBusyEnter = useApp((s) => s.setBusyEnter)
+  const defaultModes = useApp((s) => s.defaultModes)
+  const setDefaultMode = useApp((s) => s.setDefaultMode)
   const delegateEnabled = !!session.delegateEnabled
   const delegateMaxAgents = session.delegateMaxAgents
+  const delegateSmart = session.delegateSmart !== false
+  const lastDelegateCount = session.lastDelegateCount
   const setDelegateEnabled = useApp((s) => s.setDelegateEnabled)
   const setDelegateMaxAgents = useApp((s) => s.setDelegateMaxAgents)
+  const setDelegateSmart = useApp((s) => s.setDelegateSmart)
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -79,6 +108,20 @@ export function Composer({
     return () => window.removeEventListener('mousedown', onDown)
   }, [])
 
+  useLayoutEffect(() => {
+    const el = areaRef.current
+    if (!el) return
+    const adjust = (): void => {
+      el.style.height = 'auto'
+      const h = Math.min(el.scrollHeight, INPUT_MAX_H)
+      el.style.height = `${h}px`
+      el.style.overflowY = el.scrollHeight > INPUT_MAX_H ? 'auto' : 'hidden'
+    }
+    adjust()
+    window.addEventListener('resize', adjust)
+    return () => window.removeEventListener('resize', adjust)
+  }, [text])
+
   const modelOpt = session.configOptions.find((o) => o.id === 'model' || o.category === 'model')
   const effortOpt = session.configOptions.find((o) => o.id === 'effort' || o.category === 'thought_level')
   const currentModel = modelOpt?.options?.find((o) => o.value === modelOpt.currentValue)
@@ -87,6 +130,14 @@ export function Composer({
   const modes = session.modes?.available ?? []
   const currentMode = session.modes?.current
   const activeMode = modes.find((m) => m.id === currentMode)
+  const defaultModeId = defaultModes[session.backend]
+  const defaultMode = modes.find((m) => m.id === defaultModeId)
+  const builtinDefault = modes.find((m) => m.id === 'bypass')
+  const defaultSummary = defaultMode
+    ? `New sessions: ${modeLabel(defaultMode.id, defaultMode.name)}`
+    : builtinDefault
+      ? `New sessions: ${modeLabel(builtinDefault.id, builtinDefault.name)} (built-in)`
+      : 'New sessions: agent default'
 
   const send = (): void => {
     const t = text.trim()
@@ -170,24 +221,49 @@ export function Composer({
         <div className="menu small-menu">
           <div className="menu-title">Permissions</div>
           {modes.length === 0 ? <div className="menu-empty">This agent exposes no modes.</div> : null}
-          {modes.map((m) => (
-            <button
-              key={m.id}
-              className={`menu-item ${m.id === currentMode ? 'selected' : ''}`}
-              onClick={() => {
-                setMenu(null)
-                if (m.id !== currentMode) onMode(m.id)
-              }}
-            >
-              <span className="mi-lead">
-                <ModeIcon mode={m.id} size={16} />
-              </span>
-              <span className="mi-text">
-                <span className="mi-name">{modeLabel(m.id, m.name)}</span>
-                {m.description ? <span className="mi-desc">{m.description}</span> : null}
-              </span>
-            </button>
-          ))}
+          {modes.map((m) => {
+            const isDefault = m.id === defaultModeId
+            const label = modeLabel(m.id, m.name)
+            return (
+              <div key={m.id} className={`menu-item mode-row ${m.id === currentMode ? 'selected' : ''}`}>
+                <button
+                  className="mode-row-main"
+                  onClick={() => {
+                    setMenu(null)
+                    if (m.id !== currentMode) onMode(m.id)
+                  }}
+                >
+                  <span className="mi-lead">
+                    <ModeIcon mode={m.id} size={16} />
+                  </span>
+                  <span className="mi-text">
+                    <span className="mi-name">{label}</span>
+                    {m.description ? <span className="mi-desc">{m.description}</span> : null}
+                  </span>
+                </button>
+                <button
+                  className={`mode-star${isDefault ? ' active' : ''}`}
+                  title={
+                    isDefault
+                      ? `Default for new sessions — click to clear`
+                      : `Use ${label} as default for new sessions`
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setDefaultMode(session.backend, isDefault ? null : m.id)
+                  }}
+                >
+                  <StarGlyph filled={isDefault} />
+                </button>
+              </div>
+            )
+          })}
+          {modes.length > 0 ? (
+            <div className="menu-foot">
+              <StarGlyph filled={!!defaultMode} />
+              <span>{defaultSummary} — tap ★ to change</span>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -251,26 +327,58 @@ export function Composer({
             className={`pill${delegateEnabled ? ' pill-active' : ''}`}
             title={
               delegateEnabled
-                ? `Delegation mode ON for this chat: prompts tell the agent to delegate to up to ${delegateMaxAgents} subagents in parallel. Click to turn off.`
-                : 'Delegation mode for this chat: tell the agent to split the task across subagents (max count with the slider).'
+                ? `Delegation mode ON for this chat: prompts are delegated to subagents (${delegateSmart ? `smart — chosen from task complexity, up to ${delegateMaxAgents}` : `fixed — up to ${delegateMaxAgents}`}). Click to turn off.`
+                : 'Delegation mode for this chat: the agent splits tasks across subagents. Smart mode sizes the team to the task (max with the slider).'
             }
             onClick={() => setDelegateEnabled(session.id, !delegateEnabled)}
           >
             ⚡ Delegate
           </button>
           {delegateEnabled ? (
-            <label className="delegate-range" title={`Max concurrent subagents: ${delegateMaxAgents}`}>
-              <input
-                type="range"
-                min={1}
-                max={20}
-                step={1}
-                value={delegateMaxAgents}
-                onChange={(e) => setDelegateMaxAgents(session.id, Number(e.target.value))}
-                onMouseDown={(e) => e.stopPropagation()}
-              />
-              <span className="delegate-num">{delegateMaxAgents}</span>
-            </label>
+            <>
+              <button
+                className="pill pill-active"
+                title={
+                  delegateSmart
+                    ? `Smart delegation ON: the number of subagents (up to ${delegateMaxAgents}) is chosen from each prompt's complexity — simple prompts aren't delegated at all. Click for a fixed team size.`
+                    : `Fixed delegation: every prompt uses up to ${delegateMaxAgents} subagents. Click for smart sizing.`
+                }
+                onClick={() => setDelegateSmart(session.id, !delegateSmart)}
+              >
+                {delegateSmart ? 'Auto' : 'Fixed'}
+              </button>
+              <label
+                className="delegate-range"
+                title={
+                  delegateSmart
+                    ? `Max subagents (cap for smart mode): ${delegateMaxAgents}`
+                    : `Max concurrent subagents: ${delegateMaxAgents}`
+                }
+              >
+                <input
+                  type="range"
+                  min={1}
+                  max={20}
+                  step={1}
+                  value={delegateMaxAgents}
+                  onChange={(e) => setDelegateMaxAgents(session.id, Number(e.target.value))}
+                  onMouseDown={(e) => e.stopPropagation()}
+                />
+                <span className="delegate-num">{delegateMaxAgents}</span>
+              </label>
+              {delegateSmart && lastDelegateCount != null ? (
+                <span
+                  className="delegate-decision"
+                  title={
+                    lastDelegateCount === 0
+                      ? 'Last prompt was simple — no delegation was added (agent answered directly).'
+                      : `Last prompt was delegated to ${lastDelegateCount} subagent${lastDelegateCount === 1 ? '' : 's'}.`
+                  }
+                >
+                  → {lastDelegateCount === 0 ? 'direct' : lastDelegateCount}
+                </span>
+              ) : null}
+            </>
           ) : null}
           {session.busy ? (
             <button

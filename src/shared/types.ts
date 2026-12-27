@@ -150,6 +150,16 @@ export interface CloneRepoResult {
   error?: string
 }
 
+export interface TermDataEvent {
+  id: string
+  data: string
+}
+
+export interface TermExitEvent {
+  id: string
+  exitCode?: number
+}
+
 export interface AgentApi {
   getBackends(): Promise<BackendInfo[]>
   pickFolder(): Promise<string | null>
@@ -178,4 +188,10 @@ export interface AgentApi {
   isFullscreen(): Promise<boolean>
   onFullscreen(cb: (fullscreen: boolean) => void): () => void
   setTheme(theme: Theme): Promise<void>
+  termCreate(cwd?: string, cols?: number, rows?: number): Promise<string>
+  termInput(id: string, data: string): Promise<void>
+  termResize(id: string, cols: number, rows: number): Promise<void>
+  termDispose(id: string): Promise<void>
+  onTermData(cb: (ev: TermDataEvent) => void): () => void
+  onTermExit(cb: (ev: TermExitEvent) => void): () => void
 }

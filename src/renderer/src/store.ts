@@ -62,6 +62,8 @@ export interface SessionState {
   hintSent?: boolean
   delegateEnabled: boolean
   delegateMaxAgents: number
+  delegateSmart?: boolean
+  lastDelegateCount?: number
 }
 
 const DATA_VIZ_HINT =
@@ -138,12 +140,24 @@ function loadGridCols(): number {
   return 0
 }
 
+const DEFAULT_MODES_KEY = 'agent-desk-default-modes'
+
+function loadDefaultModes(): Record<string, string> {
+  const raw = loadStringMap(DEFAULT_MODES_KEY)
+  const out: Record<string, string> = {}
+  for (const [backend, mode] of Object.entries(raw)) {
+    if (typeof mode === 'string' && mode.trim()) out[backend] = mode
+  }
+  return out
+}
+
 const DELEGATE_PREFS_KEY = 'agent-desk-delegate-per-chat'
 const DELEGATE_DEFAULT_MAX = 4
 
 interface DelegatePrefs {
   enabled: boolean
   maxAgents: number
+  smart: boolean
 }
 
 function clampDelegateMax(n: number): number {
@@ -160,7 +174,11 @@ function loadDelegatePrefs(): Record<string, DelegatePrefs> {
     for (const [id, v] of Object.entries(obj)) {
       if (!v || typeof v !== 'object') continue
       const p = v as Partial<DelegatePrefs>
-      out[id] = { enabled: !!p.enabled, maxAgents: clampDelegateMax(Number(p.maxAgents ?? DELEGATE_DEFAULT_MAX)) }
+      out[id] = {
+        enabled: !!p.enabled,
+        maxAgents: clampDelegateMax(Number(p.maxAgents ?? DELEGATE_DEFAULT_MAX)),
+        smart: p.smart !== false
+      }
     }
     return out
   } catch {
@@ -172,7 +190,7 @@ const delegatePrefs = loadDelegatePrefs()
 
 function delegatePrefsFor(id: string): DelegatePrefs {
   const p = delegatePrefs[id]
-  return p ? { ...p } : { enabled: false, maxAgents: DELEGATE_DEFAULT_MAX }
+  return p ? { ...p } : { enabled: false, maxAgents: DELEGATE_DEFAULT_MAX, smart: true }
 }
 
 function saveDelegatePrefs(): void {
@@ -196,6 +214,96 @@ function delegationDirective(maxAgents: number): string {
 
 function withDelegation(text: string, maxAgents: number): string {
   return `${delegationDirective(maxAgents)}\n\n${text}`
+}
+
+/**
+ * Smart delegation: estimate from the prompt how complex it is and choose how
+ * many subagents to allow (0 = don't delegate at all; capped by the user's max).
+ */
+function estimateDelegation(text: string, maxAgents: number): { count: number; reason: string } {
+  const t = text.trim()
+  const lower = t.toLowerCase()
+  const cap = clampDelegateMax(maxAgents)
+  if (t.length < 20) return { count: 0, reason: 'too short to delegate' }
+
+  const explicit = lower.match(
+    /\b(?:use|spawn|run|send|delegate(?: to)?)\s+(?:up to\s+)?(\d{1,2})\s+(?:sub-?agents?|agents?|workers?)\b/
+  )
+  if (explicit) {
+    const n = clampDelegateMax(Number(explicit[1]))
+    return { count: Math.min(n, cap), reason: `prompt asked for ${n} agents` }
+  }
+
+  let score = 0
+  const signals: string[] = []
+  if (t.length > 120) {
+    score += 1
+    signals.push('long prompt')
+  }
+  if (t.length > 320) {
+    score += 1
+    signals.push('very long prompt')
+  }
+  if (t.length > 900) {
+    score += 1
+    signals.push('huge prompt')
+  }
+
+  const bullets = (t.match(/(^|\n)\s*(?:\d+[.)]|[-*•])\s+\S/g) || []).length
+  if (bullets >= 2) {
+    score += 1
+    signals.push(`${bullets} list items`)
+  }
+  if (bullets >= 4) {
+    score += 2
+    signals.push('many list items')
+  }
+  if (bullets >= 8) {
+    score += 2
+    signals.push('very many list items')
+  }
+
+  const multiRe =
+    /\b(multiple|several|all the|each|every|across|modules?|components?|files?|folders?|subprojects?|packages?|datasets?|experiments?|benchmarks?|audit|migrat\w*|refactor\w*|research|survey|compare|comparison|analysis|analy[sz]e|implement|build|design|investigate|evaluate|optimi[sz]e)\b/g
+  const multi = (lower.match(multiRe) || []).length
+  if (multi >= 2) {
+    score += 1
+    signals.push('multi-part scope')
+  }
+  if (multi >= 4) {
+    score += 1
+    signals.push('broad scope')
+  }
+
+  const ands = (lower.match(/\band\b|&|\+|\balso\b/g) || []).length
+  if (ands >= 2) {
+    score += 1
+    signals.push('multiple asks')
+  }
+  if (ands >= 4) {
+    score += 1
+    signals.push('many asks')
+  }
+
+  if (/\b(sub-?agents?|swarm|team of|parallel|delegate|split)\b/.test(lower)) {
+    score += 2
+    signals.push('asks for agents/parallel')
+  }
+
+  const trivialQ = /^(what|why|who|when|where|is |are |can |does |do )\b/.test(lower) && t.length < 120
+  if (trivialQ) score -= 2
+
+  if (score <= 1) {
+    return { count: 0, reason: signals.length ? `simple task (${signals.join(', ')})` : 'simple task' }
+  }
+  let count: number
+  if (score <= 3) count = 2
+  else if (score <= 5) count = 3
+  else if (score <= 7) count = 4
+  else if (score <= 9) count = 6
+  else count = 8
+  count = Math.min(cap, count)
+  return { count, reason: `complexity ${score} (${signals.join(', ') || 'multi-part'})` }
 }
 
 function loadProjectRepo(): string {
@@ -273,7 +381,8 @@ function newSessionState(id: string, backend: BackendId, cwd: string): SessionSt
     modes: null,
     pendingPermissions: [],
     delegateEnabled: dp.enabled,
-    delegateMaxAgents: dp.maxAgents
+    delegateMaxAgents: dp.maxAgents,
+    delegateSmart: dp.smart
   }
 }
 
@@ -301,7 +410,9 @@ interface AppState {
   pinned: string[]
   archived: string[]
   titleOverrides: Record<string, string>
+  terminalOpen: boolean
   gridCols: number
+  defaultModes: Record<string, string>
 
   loadBackends: () => Promise<void>
   setBackend: (b: BackendId) => void
@@ -335,11 +446,13 @@ interface AppState {
   renameSession: (id: string, title: string) => void
   deleteSession: (summary: SessionSummary) => Promise<void>
   copyLastReply: (sessionId?: string) => Promise<void>
+  toggleTerminal: (open?: boolean) => void
   setGridCols: (n: number) => void
   clearPlan: (sessionId?: string) => void
   answerPermission: (requestId: string, optionId: string | null, sessionId?: string) => Promise<void>
   setConfig: (configId: string, value: string, sessionId?: string) => Promise<void>
   setMode: (modeId: string, sessionId?: string) => Promise<void>
+  setDefaultMode: (backend: BackendId, modeId: string | null) => void
   handleEvent: (ev: AgentEvent) => void
   setToast: (t: string | null) => void
   setFullscreen: (v: boolean) => void
@@ -348,6 +461,7 @@ interface AppState {
   setBusyEnter: (m: 'steer' | 'queue') => void
   setDelegateEnabled: (sessionId: string, v: boolean) => void
   setDelegateMaxAgents: (sessionId: string, n: number) => void
+  setDelegateSmart: (sessionId: string, v: boolean) => void
 }
 
 function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
@@ -631,7 +745,15 @@ export const useApp = create<AppState>((set, get) => ({
   pinned: loadStringArray('agent-desk-pinned'),
   archived: loadStringArray('agent-desk-archived'),
   titleOverrides: loadStringMap('agent-desk-titles'),
+  terminalOpen: (() => {
+    try {
+      return localStorage.getItem('agent-desk-terminal-open') === '1'
+    } catch {
+      return false
+    }
+  })(),
   gridCols: loadGridCols(),
+  defaultModes: loadDefaultModes(),
 
   async loadBackends() {
     try {
@@ -757,10 +879,11 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async newSession() {
-    const { cwd, backend } = get()
+    const { cwd, backend, defaultModes } = get()
     set({ creating: true, toast: null })
     try {
-      const res = await window.agentApi.createSession(backend, { cwd })
+      const mode = defaultModes[backend]
+      const res = await window.agentApi.createSession(backend, mode ? { cwd, mode } : { cwd })
       set((st) => {
         const existing = st.sessions[res.sessionId]
         const session: SessionState = existing
@@ -944,7 +1067,19 @@ export const useApp = create<AppState>((set, get) => ({
         projectMemory: st.projectMemory,
         projectUploads: st.projectUploads
       })}\n\n${outbound}`
-      if (cur.delegateEnabled) outbound = withDelegation(outbound, cur.delegateMaxAgents)
+      if (cur.delegateEnabled) {
+        const smart = cur.delegateSmart !== false
+        const decision = smart
+          ? estimateDelegation(t, cur.delegateMaxAgents)
+          : { count: cur.delegateMaxAgents, reason: 'fixed' }
+        const n = decision.count
+        set((s) => {
+          const c = s.sessions[sid]
+          if (!c) return {}
+          return { sessions: { ...s.sessions, [sid]: { ...c, lastDelegateCount: n } } }
+        })
+        if (n > 0) outbound = withDelegation(outbound, n)
+      }
     }
     if (withHint) outbound = `${outbound}\n\n${DATA_VIZ_HINT}`
     if (withHint) {
@@ -1168,6 +1303,16 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
+  toggleTerminal(open) {
+    const next = open ?? !get().terminalOpen
+    set({ terminalOpen: next })
+    try {
+      localStorage.setItem('agent-desk-terminal-open', next ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  },
+
   setGridCols(n) {
     set({ gridCols: n })
     try {
@@ -1250,6 +1395,20 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
+  setDefaultMode(backend, modeId) {
+    set((s) => {
+      const defaultModes = { ...s.defaultModes }
+      if (modeId) defaultModes[backend] = modeId
+      else delete defaultModes[backend]
+      try {
+        localStorage.setItem(DEFAULT_MODES_KEY, JSON.stringify(defaultModes))
+      } catch {
+        /* ignore */
+      }
+      return { defaultModes }
+    })
+  },
+
   setToast(t) {
     set({ toast: t })
   },
@@ -1295,7 +1454,7 @@ export const useApp = create<AppState>((set, get) => ({
     })
     const c = get().sessions[sessionId]
     if (!c) return
-    delegatePrefs[sessionId] = { enabled: v, maxAgents: c.delegateMaxAgents }
+    delegatePrefs[sessionId] = { enabled: v, maxAgents: c.delegateMaxAgents, smart: c.delegateSmart !== false }
     saveDelegatePrefs()
   },
 
@@ -1308,7 +1467,19 @@ export const useApp = create<AppState>((set, get) => ({
     })
     const c = get().sessions[sessionId]
     if (!c) return
-    delegatePrefs[sessionId] = { enabled: c.delegateEnabled, maxAgents: v }
+    delegatePrefs[sessionId] = { enabled: c.delegateEnabled, maxAgents: v, smart: c.delegateSmart !== false }
+    saveDelegatePrefs()
+  },
+
+  setDelegateSmart(sessionId, v) {
+    set((s) => {
+      const c = s.sessions[sessionId]
+      if (!c) return {}
+      return { sessions: { ...s.sessions, [sessionId]: { ...c, delegateSmart: v, lastDelegateCount: undefined } } }
+    })
+    const c = get().sessions[sessionId]
+    if (!c) return
+    delegatePrefs[sessionId] = { enabled: c.delegateEnabled, maxAgents: c.delegateMaxAgents, smart: v }
     saveDelegatePrefs()
   },
 

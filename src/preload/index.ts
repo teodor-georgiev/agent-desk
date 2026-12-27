@@ -1,5 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AgentApi, AgentEvent, AttachmentImage, AutostartPayload, BackendId, CreateSessionOptions, Theme } from '../shared/types'
+import type {
+  AgentApi,
+  AgentEvent,
+  AttachmentImage,
+  AutostartPayload,
+  BackendId,
+  CreateSessionOptions,
+  TermDataEvent,
+  TermExitEvent,
+  Theme
+} from '../shared/types'
 
 const api: AgentApi = {
   getBackends: () => ipcRenderer.invoke('agent:backends'),
@@ -33,6 +43,20 @@ const api: AgentApi = {
     return () => ipcRenderer.removeListener('agent:autostart', listener)
   },
   setTheme: (theme: Theme) => ipcRenderer.invoke('app:setTheme', theme),
+  termCreate: (cwd?: string, cols?: number, rows?: number) => ipcRenderer.invoke('term:create', cwd, cols, rows),
+  termInput: (id: string, data: string) => ipcRenderer.invoke('term:input', id, data),
+  termResize: (id: string, cols: number, rows: number) => ipcRenderer.invoke('term:resize', id, cols, rows),
+  termDispose: (id: string) => ipcRenderer.invoke('term:dispose', id),
+  onTermData: (cb: (ev: TermDataEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, ev: TermDataEvent): void => cb(ev)
+    ipcRenderer.on('term:data', listener)
+    return () => ipcRenderer.removeListener('term:data', listener)
+  },
+  onTermExit: (cb: (ev: TermExitEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, ev: TermExitEvent): void => cb(ev)
+    ipcRenderer.on('term:exit', listener)
+    return () => ipcRenderer.removeListener('term:exit', listener)
+  },
   getHomeDir: () => ipcRenderer.invoke('project:home'),
   projectLoad: (dir?: string) => ipcRenderer.invoke('project:load', dir),
   projectWriteMemory: (dir: string | undefined, text: string) => ipcRenderer.invoke('project:writeMemory', dir, text),

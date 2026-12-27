@@ -5,6 +5,7 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { SessionManager } from './sessionManager'
+import { TerminalManager } from './terminal'
 import type {
   AttachmentImage,
   AutostartPayload,
@@ -19,6 +20,7 @@ nativeTheme.themeSource = 'dark'
 
 let mainWindow: BrowserWindow | null = null
 let manager: SessionManager | null = null
+let terminals: TerminalManager | null = null
 
 function parseAutostartArgs(): AutostartPayload | null {
   const args = process.argv.slice(1)
@@ -404,6 +406,12 @@ function registerIpc(): void {
     return next
   })
   ipcMain.handle('app:isFullscreen', () => mainWindow?.isFullScreen() ?? false)
+  ipcMain.handle('term:create', (_e, cwd?: string, cols?: number, rows?: number) =>
+    terminals!.create(cwd, cols, rows)
+  )
+  ipcMain.handle('term:input', (_e, id: string, data: string) => terminals!.write(id, data))
+  ipcMain.handle('term:resize', (_e, id: string, cols: number, rows: number) => terminals!.resize(id, cols, rows))
+  ipcMain.handle('term:dispose', (_e, id: string) => terminals!.dispose(id))
   ipcMain.handle('app:setTheme', (_e, theme: Theme) => {
     nativeTheme.themeSource = theme === 'light' ? 'light' : 'dark'
     mainWindow?.setBackgroundColor(theme === 'light' ? '#ffffff' : '#161616')
@@ -560,6 +568,11 @@ app.whenReady().then(() => {
     },
     log: logLine
   })
+  terminals = new TerminalManager((channel, payload) => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      w.webContents.send(channel, payload)
+    }
+  })
   registerIpc()
   createWindow()
   setupHotReload()
@@ -572,9 +585,11 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   manager?.disposeAll()
+  terminals?.disposeAll()
   if (process.platform !== 'darwin') app.quit()
 })
 
 app.on('before-quit', () => {
   manager?.disposeAll()
+  terminals?.disposeAll()
 })
