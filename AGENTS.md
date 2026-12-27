@@ -28,15 +28,23 @@ another, check `Get-NetTCPConnection -LocalPort 5173`; don't blanket-kill all
 
 ## Updating while running (hot reload)
 
-The running built app (`out/`) auto-updates when `out/` is rebuilt:
+The running built app (`out/`) updates itself on save — no manual build or
+restart needed in unpackaged runs:
 
-- `out/renderer` changes → the window reloads in place (no restart). ACP
-  sessions stay alive in the main process; open chats are restored from
-  localStorage by the renderer.
-- `out/main` or `out/preload` changes → the app relaunches itself
-  (`app.relaunch()`), window reopens, open chats restored.
-- `AGENT_DESK_HOT_RELOAD=0` disables both watchers; packaged builds skip them.
+- Watching `src/` → an in-app auto-build runs `electron-vite build` into `out/`
+  (~1-2s, logged as `[auto-build] built in Nms`). Multiple instances share one
+  build via `out/.auto-build-lock`.
+- `out/renderer` **content** changes → the window reloads in place (no
+  restart). ACP sessions stay alive in the main process; open chats are
+  restored from localStorage by the renderer.
+- `out/main` or `out/preload` **content** changes → the app relaunches itself
+  (`app.relaunch()`), window reopens, open chats restored. Renderer-only edits
+  don't touch main/preload output, so they never trigger a relaunch.
+- Rebuilds that produce identical output are ignored (content signatures).
+- `AGENT_DESK_HOT_RELOAD=0` disables the reload/relaunch watchers;
+  `AGENT_DESK_AUTO_BUILD=0` disables the in-app build watcher; packaged builds
+  skip both.
 
-So the update loop is: edit source → `npm run build` → the running app picks
-it up on its own (no manual close/relaunch). `npm run dev` additionally gives
-instant Vite HMR for renderer edits.
+So the update loop is simply: edit source → save → the running app rebuilds
+and applies it on its own. `npm run dev` additionally gives instant Vite HMR
+for renderer edits.

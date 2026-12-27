@@ -59,7 +59,7 @@ export function CommandPalette(): React.JSX.Element | null {
       hint: 'action',
       run: () => st.setTheme(st.theme === 'dark' ? 'light' : 'dark')
     })
-    out.push({ id: 'act:sidebar', label: 'Toggle sidebar', hint: 'action', run: () => st.toggleSidebar() })
+    out.push({ id: 'act:sidebar', label: 'Toggle sidebar', hint: 'Ctrl+B', run: () => st.toggleSidebar() })
     out.push({
       id: 'act:fullscreen',
       label: 'Toggle fullscreen',

@@ -76,6 +76,10 @@ export default function App(): React.JSX.Element {
         const st = useApp.getState()
         st.setPaletteOpen(!st.paletteOpen)
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        useApp.getState().toggleSidebar()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -109,7 +113,8 @@ export default function App(): React.JSX.Element {
           id,
           backend: s?.backend ?? sum?.backend ?? st.backend,
           title: s?.title ?? sum?.title,
-          cwd: s?.cwd ?? sum?.cwd
+          cwd: s?.cwd ?? sum?.cwd,
+          updatedAt: sum?.updatedAt
         }
       })
       const payload = JSON.stringify({ t: tabs, a: st.activeId })
@@ -198,6 +203,7 @@ export default function App(): React.JSX.Element {
       if (cancelled) return
       void useApp.getState().refreshSessions()
       void useApp.getState().loadProject()
+      void window.agentApi.setTheme(useApp.getState().theme).catch(() => {})
       const saved = loadStoredTabs()
       if (saved.length === 0) {
         readyToPersistRef.current = true

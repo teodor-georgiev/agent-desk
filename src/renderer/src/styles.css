@@ -252,6 +252,7 @@ button:disabled {
   -webkit-app-region: no-drag;
 }
 .top-btn {
+  -webkit-app-region: no-drag;
   width: 28px;
   height: 28px;
   border-radius: 6px;

@@ -1,7 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
+import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { SessionManager } from './sessionManager'
 import type {
@@ -42,16 +43,139 @@ function logLine(line: string): void {
   }
 }
 
-function watchOutDir(dir: string, onChange: () => void, delayMs: number): void {
+function dirSignature(dir: string): string {
+  try {
+    const hash = crypto.createHash('sha1')
+    const walk = (d: string, rel: string): void => {
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(d, { withFileTypes: true })
+      } catch {
+        return
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name))
+      for (const e of entries) {
+        const p = path.join(d, e.name)
+        const r = rel ? rel + '/' + e.name : e.name
+        if (e.isDirectory()) {
+          walk(p, r)
+        } else if (e.isFile()) {
+          try {
+            hash.update(r + '\0')
+            hash.update(fs.readFileSync(p))
+            hash.update('\0')
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
+    walk(dir, '')
+    return hash.digest('hex')
+  } catch {
+    return ''
+  }
+}
+
+function watchDirContent(dir: string, onChange: () => void, delayMs: number): void {
   try {
     if (!fs.existsSync(dir)) return
+    let lastSig = dirSignature(dir)
     let timer: NodeJS.Timeout | null = null
     const watcher = fs.watch(dir, { recursive: true }, () => {
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => {
         timer = null
+        const sig = dirSignature(dir)
+        if (sig === lastSig) return
+        lastSig = sig
         onChange()
       }, delayMs)
+    })
+    watcher.on('error', () => {})
+  } catch {
+    /* ignore */
+  }
+}
+
+let buildRunning = false
+let buildAgain = false
+
+function runAutoBuild(appRoot: string): void {
+  if (buildRunning) {
+    buildAgain = true
+    return
+  }
+  buildRunning = true
+  const started = Date.now()
+  const nodeCand = path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'nodejs', 'node.exe')
+  const exe = fs.existsSync(nodeCand) ? nodeCand : 'node'
+  const bin = path.join(appRoot, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js')
+  const env = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE
+  try {
+    const child = spawn(exe, [bin, 'build'], { cwd: appRoot, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+    let errOut = ''
+    child.stderr?.on('data', (d: Buffer) => {
+      errOut += String(d)
+      if (errOut.length > 4000) errOut = errOut.slice(-4000)
+    })
+    child.on('exit', (code) => {
+      buildRunning = false
+      logLine(
+        `[auto-build] built in ${Date.now() - started}ms (code ${code ?? 'null'})${
+          code ? ' ' + errOut.split('\n').filter(Boolean).slice(-4).join(' | ') : ''
+        }`
+      )
+      if (buildAgain) {
+        buildAgain = false
+        runAutoBuild(appRoot)
+      }
+    })
+    child.on('error', (e) => {
+      buildRunning = false
+      buildAgain = false
+      logLine(`[auto-build] failed: ${e.message}`)
+    })
+  } catch (e) {
+    buildRunning = false
+    buildAgain = false
+    logLine(`[auto-build] spawn failed: ${String((e as Error)?.message ?? e)}`)
+  }
+}
+
+function setupAutoBuild(): void {
+  if (app.isPackaged) return
+  if (process.env.ELECTRON_RENDERER_URL) return // electron-vite dev has its own HMR + auto restart
+  if (process.env.AGENT_DESK_AUTO_BUILD === '0') return
+  const appRoot = app.getAppPath()
+  const srcDir = path.join(appRoot, 'src')
+  if (!fs.existsSync(srcDir) || !fs.existsSync(path.join(appRoot, 'node_modules', 'electron-vite'))) return
+  const lockFile = path.join(appRoot, 'out', '.auto-build-lock')
+  let timer: NodeJS.Timeout | null = null
+  try {
+    const watcher = fs.watch(srcDir, { recursive: true }, (_evt, filename) => {
+      if (filename && (filename.endsWith('~') || filename.endsWith('.swp'))) return
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        // Several instances (normal + QA profiles) share this out/ folder; only
+        // one of them needs to run the build — skip if another just built.
+        try {
+          const st = fs.statSync(lockFile)
+          if (Date.now() - st.mtimeMs < 2500) return
+        } catch {
+          /* no lock yet */
+        }
+        try {
+          fs.mkdirSync(path.dirname(lockFile), { recursive: true })
+          fs.writeFileSync(lockFile, String(process.pid))
+        } catch {
+          /* ignore */
+        }
+        logLine('[auto-build] source changed — rebuilding out/')
+        runAutoBuild(appRoot)
+      }, 300)
     })
     watcher.on('error', () => {})
   } catch {
@@ -64,9 +188,9 @@ function setupHotReload(): void {
   if (process.env.ELECTRON_RENDERER_URL) return // electron-vite dev has its own HMR + auto restart
   if (process.env.AGENT_DESK_HOT_RELOAD === '0') return
   const outDir = path.join(app.getAppPath(), 'out')
-  // Renderer rebuild → reload the window in place. ACP sessions live in this main
-  // process, so open chats survive; the UI restores open tabs from localStorage.
-  watchOutDir(
+  // Renderer content changed → reload the window in place. ACP sessions live in
+  // this main process, so open chats survive; open tabs restore from localStorage.
+  watchDirContent(
     path.join(outDir, 'renderer'),
     () => {
       logLine('[hot-reload] renderer rebuilt — reloading window')
@@ -74,7 +198,7 @@ function setupHotReload(): void {
         w.webContents.reloadIgnoringCache()
       }
     },
-    300
+    150
   )
   // Main / preload code cannot be hot-swapped inside a running Electron process,
   // so relaunch seamlessly: the window reopens itself and restores open tabs.
@@ -91,8 +215,8 @@ function setupHotReload(): void {
     app.relaunch()
     app.exit(0)
   }
-  watchOutDir(path.join(outDir, 'main'), relaunch, 900)
-  watchOutDir(path.join(outDir, 'preload'), relaunch, 900)
+  watchDirContent(path.join(outDir, 'main'), relaunch, 400)
+  watchDirContent(path.join(outDir, 'preload'), relaunch, 400)
 }
 
 function projectDirs(dir?: string): { base: string; meta: string; memory: string; uploads: string } {
@@ -142,10 +266,67 @@ function uniqueDest(dir: string, name: string): string {
   return dest
 }
 
+interface WindowState {
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+  maximized?: boolean
+  fullScreen?: boolean
+}
+
+function windowStateFile(): string {
+  return path.join(app.getPath('userData'), 'window-state.json')
+}
+
+function loadWindowState(): WindowState {
+  try {
+    const raw = JSON.parse(fs.readFileSync(windowStateFile(), 'utf8'))
+    return raw && typeof raw === 'object' ? (raw as WindowState) : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveWindowState(win: BrowserWindow): void {
+  try {
+    const bounds = win.getNormalBounds()
+    const state: WindowState = {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      maximized: win.isMaximized(),
+      fullScreen: win.isFullScreen()
+    }
+    fs.writeFileSync(windowStateFile(), JSON.stringify(state), 'utf8')
+  } catch {
+    /* ignore */
+  }
+}
+
+function windowVisibleOnSomeDisplay(state: WindowState): boolean {
+  if (typeof state.x !== 'number' || typeof state.y !== 'number') return false
+  const w = state.width ?? 800
+  const h = state.height ?? 600
+  try {
+    return screen.getAllDisplays().some((d) => {
+      const b = d.workArea
+      return state.x! + 100 < b.x + b.width && state.x! + w - 100 > b.x && state.y! + 50 < b.y + b.height && state.y! + h - 50 > b.y
+    })
+  } catch {
+    return false
+  }
+}
+
 function createWindow(): void {
+  const saved = loadWindowState()
+  const hasSize = typeof saved.width === 'number' && typeof saved.height === 'number' && saved.width >= 640 && saved.height >= 440
+  const visible = windowVisibleOnSomeDisplay(saved)
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 880,
+    width: hasSize ? Math.round(saved.width!) : 1320,
+    height: hasSize ? Math.round(saved.height!) : 880,
+    ...(visible ? { x: Math.round(saved.x!), y: Math.round(saved.y!) } : {}),
     minWidth: 640,
     minHeight: 440,
     backgroundColor: '#161616',
@@ -163,9 +344,34 @@ function createWindow(): void {
     }
   })
 
-  mainWindow.on('ready-to-show', () => mainWindow?.show())
+  mainWindow.on('ready-to-show', () => {
+    if (saved.fullScreen) mainWindow?.setFullScreen(true)
+    else if (saved.maximized) mainWindow?.maximize()
+    mainWindow?.show()
+  })
   mainWindow.on('closed', () => {
     mainWindow = null
+  })
+  let saveTimer: ReturnType<typeof setTimeout> | null = null
+  const persistState = (): void => {
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      if (mainWindow) saveWindowState(mainWindow)
+    }, 350)
+  }
+  mainWindow.on('resize', persistState)
+  mainWindow.on('move', persistState)
+  mainWindow.on('maximize', persistState)
+  mainWindow.on('unmaximize', persistState)
+  mainWindow.on('enter-full-screen', persistState)
+  mainWindow.on('leave-full-screen', persistState)
+  mainWindow.on('close', () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    if (mainWindow) saveWindowState(mainWindow)
   })
   const emitFullscreen = (): void => {
     mainWindow?.webContents.send('app:fullscreen', mainWindow.isFullScreen())
@@ -357,6 +563,7 @@ app.whenReady().then(() => {
   registerIpc()
   createWindow()
   setupHotReload()
+  setupAutoBuild()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
