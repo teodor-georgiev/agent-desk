@@ -49,32 +49,12 @@ export function Sidebar(): React.JSX.Element {
   const sidebarLoading = useApp((s) => s.sidebarLoading)
   const activeId = useApp((s) => s.activeId)
   const creating = useApp((s) => s.creating)
-  const fullscreen = useApp((s) => s.fullscreen)
-  const theme = useApp((s) => s.theme)
   const order = useApp((s) => s.order)
   const [showAll, setShowAll] = useState(false)
   const visibleSessions = showAll ? sessions : sessions.slice(0, 10)
 
   return (
     <aside className="sidebar">
-      <div className="brand-row">
-        <div className="brand">agent-desk</div>
-        <button
-          className="icon-btn"
-          title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          onClick={() => useApp.getState().setTheme(theme === 'dark' ? 'light' : 'dark')}
-        >
-          {theme === 'dark' ? '☀' : '☾'}
-        </button>
-        <button
-          className="icon-btn"
-          title={fullscreen ? 'Exit fullscreen (F11)' : 'Fullscreen (F11)'}
-          onClick={() => void useApp.getState().toggleFullscreen()}
-        >
-          {fullscreen ? '🗗' : '⛶'}
-        </button>
-      </div>
-
       <div className="side-section">Agents</div>
       <div className="backend-list">
         {backends.map((b) => (

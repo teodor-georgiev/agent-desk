@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type {
   AgentEvent,
+  AttachmentImage,
   BackendId,
   BackendInfo,
   ConfigOptionView,
@@ -218,10 +219,10 @@ export class SessionManager {
     return this.loadSession(backend, sessionId, cwd)
   }
 
-  async prompt(sessionId: string, text: string): Promise<void> {
+  async prompt(sessionId: string, text: string, images?: AttachmentImage[]): Promise<void> {
     const live = this.requireSession(sessionId)
     try {
-      const res = await live.acp.prompt(sessionId, text)
+      const res = await live.acp.prompt(sessionId, text, images)
       this.broadcast({ type: 'turn_end', sessionId, stopReason: res?.stopReason })
     } catch (e) {
       this.broadcast({ type: 'error', sessionId, message: String((e as Error)?.message ?? e) })

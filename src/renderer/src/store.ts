@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   AgentEvent,
+  AttachmentImage,
   BackendId,
   BackendInfo,
   ConfigOptionView,
@@ -13,7 +14,7 @@ import type {
 } from '../../shared/types'
 
 export type Item =
-  | { kind: 'user'; id: string; text: string }
+  | { kind: 'user'; id: string; text: string; images?: string[] }
   | { kind: 'assistant'; id: string; text: string; streaming: boolean }
   | { kind: 'thought'; id: string; text: string; streaming: boolean; startedAt?: number; durationMs?: number }
   | { kind: 'tool'; id: string; toolCall: ToolCallInfo }
@@ -66,6 +67,14 @@ function loadBusyEnter(): 'steer' | 'queue' {
   return 'steer'
 }
 
+function loadSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem('agent-desk-sidebar-collapsed') === '1'
+  } catch {
+    return false
+  }
+}
+
 function closeThoughts(items: Item[]): Item[] {
   return items.map((it) =>
     it.kind === 'thought' && it.streaming
@@ -92,6 +101,8 @@ interface AppState {
   fullscreen: boolean
   theme: Theme
   busyEnter: 'steer' | 'queue'
+  sidebarCollapsed: boolean
+  paletteOpen: boolean
 
   loadBackends: () => Promise<void>
   setBackend: (b: BackendId) => void
@@ -104,9 +115,13 @@ interface AppState {
   activateSession: (id: string) => void
   closePane: (id: string) => void
   movePane: (dragId: string, targetId: string, after: boolean) => void
-  sendPrompt: (text: string, sessionId?: string) => Promise<void>
+  sendPrompt: (text: string, sessionId?: string, images?: AttachmentImage[]) => Promise<void>
   cancel: (sessionId?: string) => Promise<void>
   flushSession: (sessionId: string) => Promise<void>
+  removeQueued: (sessionId: string, index: number) => void
+  promoteQueued: (sessionId: string, index: number) => Promise<void>
+  toggleSidebar: () => void
+  setPaletteOpen: (open: boolean) => void
   answerPermission: (requestId: string, optionId: string | null, sessionId?: string) => Promise<void>
   setConfig: (configId: string, value: string, sessionId?: string) => Promise<void>
   setMode: (modeId: string, sessionId?: string) => Promise<void>
@@ -313,6 +328,8 @@ export const useApp = create<AppState>((set, get) => ({
   fullscreen: false,
   theme: loadTheme(),
   busyEnter: loadBusyEnter(),
+  sidebarCollapsed: loadSidebarCollapsed(),
+  paletteOpen: false,
 
   async loadBackends() {
     try {
@@ -486,14 +503,16 @@ export const useApp = create<AppState>((set, get) => ({
     })
   },
 
-  async sendPrompt(text, sessionId) {
+  async sendPrompt(text, sessionId, images) {
     const { activeId, sessions, busyEnter } = get()
     const sid = sessionId ?? activeId
     const t = text.trim()
-    if (!sid || !t) return
+    const hasImages = !!(images && images.length > 0)
+    if (!sid || (!t && !hasImages)) return
     const cur = sessions[sid]
     if (!cur) return
     if (cur.busy) {
+      if (!t) return
       if (busyEnter === 'steer') {
         set((s) => {
           const c = s.sessions[sid]
@@ -512,7 +531,12 @@ export const useApp = create<AppState>((set, get) => ({
       }
       return
     }
-    const item: Item = { kind: 'user', id: nid(), text: t }
+    const item: Item = {
+      kind: 'user',
+      id: nid(),
+      text: t,
+      ...(hasImages ? { images: images!.map((im) => `data:${im.mimeType};base64,${im.data}`) } : {})
+    }
     set((s) => {
       const c = s.sessions[sid]
       if (!c) return {}
@@ -523,7 +547,7 @@ export const useApp = create<AppState>((set, get) => ({
         }
       }
     })
-    window.agentApi.prompt(sid, t).catch(() => {})
+    window.agentApi.prompt(sid, t, hasImages ? images : undefined).catch(() => {})
   },
 
   async flushSession(sid) {
@@ -548,6 +572,48 @@ export const useApp = create<AppState>((set, get) => ({
       })
       await get().sendPrompt(t, sid)
     }
+  },
+
+  removeQueued(sessionId, index) {
+    set((s) => {
+      const c = s.sessions[sessionId]
+      if (!c) return {}
+      return { sessions: { ...s.sessions, [sessionId]: { ...c, queue: c.queue.filter((_, i) => i !== index) } } }
+    })
+  },
+
+  async promoteQueued(sessionId, index) {
+    const cur = get().sessions[sessionId]
+    if (!cur) return
+    const item = cur.queue[index]
+    if (!item) return
+    set((s) => {
+      const c = s.sessions[sessionId]
+      if (!c) return {}
+      return {
+        sessions: {
+          ...s.sessions,
+          [sessionId]: { ...c, queue: c.queue.filter((_, i) => i !== index), pendingSteer: item }
+        }
+      }
+    })
+    await window.agentApi.cancel(sessionId).catch(() => {})
+    const after = get().sessions[sessionId]
+    if (after && !after.busy) void get().flushSession(sessionId)
+  },
+
+  toggleSidebar() {
+    const next = !get().sidebarCollapsed
+    set({ sidebarCollapsed: next })
+    try {
+      localStorage.setItem('agent-desk-sidebar-collapsed', next ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  },
+
+  setPaletteOpen(open) {
+    set({ paletteOpen: open })
   },
 
   async cancel(sessionId) {

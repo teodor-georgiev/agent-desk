@@ -112,11 +112,19 @@ export interface AutostartPayload {
   prompt?: string
 }
 
+export interface AttachmentImage {
+  name: string
+  mimeType: string
+  /** base64-encoded file bytes */
+  data: string
+}
+
 export interface AgentApi {
   getBackends(): Promise<BackendInfo[]>
   pickFolder(): Promise<string | null>
+  pickImages(): Promise<AttachmentImage[]>
   createSession(backend: BackendId, opts: CreateSessionOptions): Promise<CreateSessionResult>
-  prompt(sessionId: string, text: string): Promise<void>
+  prompt(sessionId: string, text: string, images?: AttachmentImage[]): Promise<void>
   cancel(sessionId: string): Promise<void>
   respondPermission(sessionId: string, requestId: string, optionId: string | null): Promise<void>
   setMode(sessionId: string, modeId: string): Promise<void>

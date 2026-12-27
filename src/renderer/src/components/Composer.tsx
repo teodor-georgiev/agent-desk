@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp, type SessionState } from '../store'
+import type { AttachmentImage } from '../../../shared/types'
 import {
   BrandIcon,
   IconArrowUp,
+  IconClose,
   IconEffort,
+  IconPaperclip,
   IconPlus,
   IconStop,
   ModeIcon
@@ -37,19 +40,30 @@ export function Composer({
   onNewSession
 }: {
   session: SessionState
-  onSend: (text: string) => void
+  onSend: (text: string, images?: AttachmentImage[]) => void
   onCancel: () => void
   onConfig: (configId: string, value: string) => void
   onMode: (modeId: string) => void
   onNewSession?: () => void
 }): React.JSX.Element {
   const [text, setText] = useState('')
+  const [attachments, setAttachments] = useState<AttachmentImage[]>([])
   const [menu, setMenu] = useState<'model' | 'effort' | 'mode' | null>(null)
   const [filter, setFilter] = useState('')
   const busyEnter = useApp((s) => s.busyEnter)
   const setBusyEnter = useApp((s) => s.setBusyEnter)
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+
+  const attach = async (): Promise<void> => {
+    if (session.busy) return
+    try {
+      const imgs = await window.agentApi.pickImages()
+      if (imgs.length) setAttachments((a) => [...a, ...imgs].slice(0, 8))
+    } catch {
+      /* ignore */
+    }
+  }
 
   useEffect(() => {
     const onDown = (e: MouseEvent): void => {
@@ -72,9 +86,17 @@ export function Composer({
 
   const send = (): void => {
     const t = text.trim()
-    if (!t) return
-    onSend(t)
+    if (session.busy) {
+      if (!t) return
+      onSend(t)
+      setText('')
+      setMenu(null)
+      return
+    }
+    if (!t && attachments.length === 0) return
+    onSend(t, attachments.length ? attachments : undefined)
     setText('')
+    setAttachments([])
     setMenu(null)
   }
 

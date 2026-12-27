@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 import { SessionManager } from './sessionManager'
-import type { AutostartPayload, BackendId, CreateSessionOptions, Theme } from '../shared/types'
+import type { AttachmentImage, AutostartPayload, BackendId, CreateSessionOptions, Theme } from '../shared/types'
 
 nativeTheme.themeSource = 'dark'
 
@@ -106,10 +106,39 @@ function registerIpc(): void {
     const res = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory'] })
     return res.canceled ? null : (res.filePaths[0] ?? null)
   })
+  ipcMain.handle('agent:pickImages', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }]
+    })
+    if (res.canceled) return []
+    const out: AttachmentImage[] = []
+    for (const file of res.filePaths.slice(0, 8)) {
+      try {
+        const st = fs.statSync(file)
+        if (st.size > 12 * 1024 * 1024) continue
+        const ext = path.extname(file).toLowerCase()
+        const mimeType =
+          ext === '.jpg' || ext === '.jpeg'
+            ? 'image/jpeg'
+            : ext === '.webp'
+              ? 'image/webp'
+              : ext === '.gif'
+                ? 'image/gif'
+                : 'image/png'
+        out.push({ name: path.basename(file), mimeType, data: fs.readFileSync(file).toString('base64') })
+      } catch {
+        /* skip unreadable file */
+      }
+    }
+    return out
+  })
   ipcMain.handle('agent:createSession', (_e, backend: BackendId, opts: CreateSessionOptions) =>
     manager!.createSession(backend, opts)
   )
-  ipcMain.handle('agent:prompt', (_e, sessionId: string, text: string) => manager!.prompt(sessionId, text))
+  ipcMain.handle('agent:prompt', (_e, sessionId: string, text: string, images?: AttachmentImage[]) =>
+    manager!.prompt(sessionId, text, images)
+  )
   ipcMain.handle('agent:cancel', (_e, sessionId: string) => manager!.cancel(sessionId))
   ipcMain.handle('agent:respondPermission', (_e, sessionId: string, requestId: string, optionId: string | null) =>
     manager!.respondPermission(sessionId, requestId, optionId)

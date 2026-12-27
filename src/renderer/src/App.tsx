@@ -1,17 +1,92 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Sidebar } from './components/Sidebar'
 import { ChatView } from './components/ChatView'
+import { TopBar } from './components/TopBar'
 import { useApp } from './store'
-import type { SessionSummary } from '../../shared/types'
+import type { BackendId, SessionSummary } from '../../shared/types'
 
 const SESSION_MIME = 'application/x-agent-session'
 const PANE_MIN_W = 340
+const STORED_TABS_KEY = 'agent-desk-open-tabs'
+const STORED_ACTIVE_KEY = 'agent-desk-active-tab'
+const STORED_WEIGHTS_KEY = 'agent-desk-pane-weights'
+
+interface StoredTab {
+  id: string
+  backend: BackendId
+  title?: string
+  cwd?: string
+  updatedAt?: string
+}
+
+function loadStoredTabs(): StoredTab[] {
+  try {
+    const raw = localStorage.getItem(STORED_TABS_KEY)
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    if (!Array.isArray(arr)) return []
+    return arr.filter((t): t is StoredTab => !!t && typeof t.id === 'string' && typeof t.backend === 'string')
+  } catch {
+    return []
+  }
+}
+
+function loadStoredWeights(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(STORED_WEIGHTS_KEY)
+    if (!raw) return {}
+    const obj = JSON.parse(raw)
+    return obj && typeof obj === 'object' ? (obj as Record<string, number>) : {}
+  } catch {
+    return {}
+  }
+}
 
 export default function App(): React.JSX.Element {
   const toast = useApp((s) => s.toast)
   const setToast = useApp((s) => s.setToast)
   const panes = useApp((s) => s.order)
-  const [weights, setWeights] = useState<Record<string, number>>({})
+  const [weights, setWeights] = useState<Record<string, number>>(loadStoredWeights)
+  const restoringRef = useRef(false)
+  const readyToPersistRef = useRef(false)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORED_WEIGHTS_KEY, JSON.stringify(weights))
+    } catch {
+      /* ignore */
+    }
+  }, [weights])
+
+  useEffect(() => {
+    let last = ''
+    const persist = (): void => {
+      if (!readyToPersistRef.current || restoringRef.current) return
+      const st = useApp.getState()
+      const tabs: StoredTab[] = st.order.map((id) => {
+        const s = st.sessions[id]
+        const sum = st.sidebarSessions.find((x) => x.id === id)
+        return {
+          id,
+          backend: s?.backend ?? sum?.backend ?? st.backend,
+          title: s?.title ?? sum?.title,
+          cwd: s?.cwd ?? sum?.cwd
+        }
+      })
+      const payload = JSON.stringify({ t: tabs, a: st.activeId })
+      if (payload === last) return
+      last = payload
+      try {
+        localStorage.setItem(STORED_TABS_KEY, JSON.stringify(tabs))
+        if (st.activeId && tabs.some((t) => t.id === st.activeId)) localStorage.setItem(STORED_ACTIVE_KEY, st.activeId)
+        else localStorage.removeItem(STORED_ACTIVE_KEY)
+      } catch {
+        /* ignore */
+      }
+    }
+    const unsub = useApp.subscribe(persist)
+    return unsub
+  }, [])
 
   const startResize = (e: React.MouseEvent, leftId: string, rightId: string): void => {
     e.preventDefault()
@@ -42,10 +117,35 @@ export default function App(): React.JSX.Element {
   }
 
   useEffect(() => {
-    void useApp
-      .getState()
-      .loadBackends()
-      .then(() => useApp.getState().refreshSessions())
+    let cancelled = false
+    void (async () => {
+      await useApp.getState().loadBackends()
+      if (cancelled) return
+      void useApp.getState().refreshSessions()
+      const saved = loadStoredTabs()
+      if (saved.length === 0) {
+        readyToPersistRef.current = true
+        return
+      }
+      restoringRef.current = true
+      try {
+        await Promise.all(saved.map((t) => useApp.getState().openSession(t as SessionSummary)))
+        if (cancelled) return
+        const st = useApp.getState()
+        const order = saved.map((t) => t.id).filter((id) => !!st.sessions[id])
+        let savedActive: string | null = null
+        try {
+          savedActive = localStorage.getItem(STORED_ACTIVE_KEY)
+        } catch {
+          /* ignore */
+        }
+        const activeId = savedActive && order.includes(savedActive) ? savedActive : (order[order.length - 1] ?? null)
+        useApp.setState({ order, activeId })
+      } finally {
+        restoringRef.current = false
+        readyToPersistRef.current = true
+      }
+    })()
     void window.agentApi
       .isFullscreen()
       .then((v) => useApp.getState().setFullscreen(v))
@@ -62,6 +162,7 @@ export default function App(): React.JSX.Element {
     })
     const offFs = window.agentApi.onFullscreen((v) => useApp.getState().setFullscreen(v))
     return () => {
+      cancelled = true
       off()
       offAuto()
       offFs()
@@ -70,9 +171,11 @@ export default function App(): React.JSX.Element {
 
   return (
     <div className="app">
-      <Sidebar />
-      <div
-        className="panes"
+      <TopBar />
+      <div className="app-body">
+        <Sidebar />
+        <div
+          className="panes"
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes(SESSION_MIME)) {
             e.preventDefault()
@@ -107,6 +210,7 @@ export default function App(): React.JSX.Element {
             </Fragment>
           ))
         )}
+        </div>
       </div>
       {toast ? (
         <div className="toast" onClick={() => setToast(null)}>

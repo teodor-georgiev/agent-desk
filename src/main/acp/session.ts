@@ -5,6 +5,7 @@ import { client, ndJsonStream, methods, PROTOCOL_VERSION } from '@agentclientpro
 import type { ClientContext, SessionNotification, RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk'
 import type {
   AgentEvent,
+  AttachmentImage,
   BackendId,
   ConfigOptionView,
   ModesView,
@@ -273,10 +274,16 @@ export class AcpSession {
     }))
   }
 
-  async prompt(sessionId: string, text: string): Promise<{ stopReason?: string }> {
+  async prompt(sessionId: string, text: string, images?: AttachmentImage[]): Promise<{ stopReason?: string }> {
+    const prompt: any[] = []
+    if (text.trim()) prompt.push({ type: 'text', text })
+    for (const img of images ?? []) {
+      prompt.push({ type: 'image', data: img.data, mimeType: img.mimeType })
+    }
+    if (prompt.length === 0) prompt.push({ type: 'text', text: '' })
     const res: any = await this.requireCtx().request(methods.agent.session.prompt, {
       sessionId,
-      prompt: [{ type: 'text', text }]
+      prompt
     } as any)
     return res ?? {}
   }

@@ -1,12 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AgentApi, AgentEvent, AutostartPayload, BackendId, CreateSessionOptions, Theme } from '../shared/types'
+import type { AgentApi, AgentEvent, AttachmentImage, AutostartPayload, BackendId, CreateSessionOptions, Theme } from '../shared/types'
 
 const api: AgentApi = {
   getBackends: () => ipcRenderer.invoke('agent:backends'),
   pickFolder: () => ipcRenderer.invoke('agent:pickFolder'),
+  pickImages: () => ipcRenderer.invoke('agent:pickImages'),
   createSession: (backend: BackendId, opts: CreateSessionOptions) =>
     ipcRenderer.invoke('agent:createSession', backend, opts),
-  prompt: (sessionId: string, text: string) => ipcRenderer.invoke('agent:prompt', sessionId, text),
+  prompt: (sessionId: string, text: string, images?: AttachmentImage[]) =>
+    ipcRenderer.invoke('agent:prompt', sessionId, text, images),
   cancel: (sessionId: string) => ipcRenderer.invoke('agent:cancel', sessionId),
   respondPermission: (sessionId: string, requestId: string, optionId: string | null) =>
     ipcRenderer.invoke('agent:respondPermission', sessionId, requestId, optionId),
