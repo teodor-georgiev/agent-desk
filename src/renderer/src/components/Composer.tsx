@@ -1,0 +1,256 @@
+import { useEffect, useRef, useState } from 'react'
+import { useApp, type SessionState } from '../store'
+import {
+  BrandIcon,
+  IconArrowUp,
+  IconEffort,
+  IconPlus,
+  IconStop,
+  ModeIcon
+} from './Icons'
+
+const MODE_LABELS: Record<string, string> = {
+  default: 'Standard',
+  'auto-accept': 'Accept edits',
+  plan: 'Plan',
+  'dont-ask': "Don't ask",
+  bypass: 'Full access'
+}
+
+function modeLabel(id: string | undefined, name?: string): string {
+  if (!id) return 'Standard'
+  return MODE_LABELS[id] ?? name ?? id
+}
+
+function effortLabel(value: string): string {
+  if (value === 'off') return 'Default'
+  if (value === 'xhigh') return 'xHigh'
+  return value.charAt(0).toUpperCase() + value.slice(1)
+}
+
+export function Composer({
+  session,
+  onSend,
+  onCancel,
+  onConfig,
+  onMode,
+  onNewSession
+}: {
+  session: SessionState
+  onSend: (text: string) => void
+  onCancel: () => void
+  onConfig: (configId: string, value: string) => void
+  onMode: (modeId: string) => void
+  onNewSession?: () => void
+}): React.JSX.Element {
+  const [text, setText] = useState('')
+  const [menu, setMenu] = useState<'model' | 'effort' | 'mode' | null>(null)
+  const [filter, setFilter] = useState('')
+  const busyEnter = useApp((s) => s.busyEnter)
+  const setBusyEnter = useApp((s) => s.setBusyEnter)
+  const areaRef = useRef<HTMLTextAreaElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent): void => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setMenu(null)
+      }
+    }
+    window.addEventListener('mousedown', onDown)
+    return () => window.removeEventListener('mousedown', onDown)
+  }, [])
+
+  const modelOpt = session.configOptions.find((o) => o.id === 'model' || o.category === 'model')
+  const effortOpt = session.configOptions.find((o) => o.id === 'effort' || o.category === 'thought_level')
+  const currentModel = modelOpt?.options?.find((o) => o.value === modelOpt.currentValue)
+  const modelLabel = currentModel?.name ?? String(modelOpt?.currentValue ?? 'Model')
+
+  const modes = session.modes?.available ?? []
+  const currentMode = session.modes?.current
+  const activeMode = modes.find((m) => m.id === currentMode)
+
+  const send = (): void => {
+    const t = text.trim()
+    if (!t) return
+    onSend(t)
+    setText('')
+    setMenu(null)
+  }
+
+  const filteredModels = (modelOpt?.options ?? []).filter((o) =>
+    filter ? (o.name + ' ' + o.value).toLowerCase().includes(filter.toLowerCase()) : true
+  )
+
+  return (
+    <div className="composer" ref={rootRef}>
+      {menu === 'model' && modelOpt?.options ? (
+        <div className="menu model-menu">
+          <input
+            className="menu-filter"
+            placeholder="Search models…"
+            autoFocus
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          <div className="menu-list">
+            {filteredModels.map((o) => (
+              <button
+                key={o.value}
+                className={`menu-item ${o.value === modelOpt.currentValue ? 'selected' : ''}`}
+                onClick={() => {
+                  setMenu(null)
+                  setFilter('')
+                  if (o.value !== modelOpt.currentValue) onConfig(modelOpt.id, o.value)
+                }}
+              >
+                <span className="mi-lead">
+                  <BrandIcon value={o.value} label={o.name} size={16} />
+                </span>
+                <span className="mi-text">
+                  <span className="mi-name">{o.name}</span>
+                  {o.description ? <span className="mi-desc">{o.description}</span> : null}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {menu === 'effort' && effortOpt?.options ? (
+        <div className="menu small-menu">
+          <div className="menu-title">Reasoning effort</div>
+          {effortOpt.options.map((o) => (
+            <button
+              key={o.value}
+              className={`menu-item ${o.value === effortOpt.currentValue ? 'selected' : ''}`}
+              onClick={() => {
+                setMenu(null)
+                if (o.value !== effortOpt.currentValue) onConfig(effortOpt.id, o.value)
+              }}
+            >
+              <span className="mi-lead">
+                <IconEffort size={16} />
+              </span>
+              <span className="mi-text">
+                <span className="mi-name">{effortLabel(o.value)}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {menu === 'mode' ? (
+        <div className="menu small-menu">
+          <div className="menu-title">Permissions</div>
+          {modes.length === 0 ? <div className="menu-empty">This agent exposes no modes.</div> : null}
+          {modes.map((m) => (
+            <button
+              key={m.id}
+              className={`menu-item ${m.id === currentMode ? 'selected' : ''}`}
+              onClick={() => {
+                setMenu(null)
+                if (m.id !== currentMode) onMode(m.id)
+              }}
+            >
+              <span className="mi-lead">
+                <ModeIcon mode={m.id} size={16} />
+              </span>
+              <span className="mi-text">
+                <span className="mi-name">{modeLabel(m.id, m.name)}</span>
+                {m.description ? <span className="mi-desc">{m.description}</span> : null}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {session.busy && (session.pendingSteer || (session.queue && session.queue.length > 0)) ? (
+        <div className="queue-note">
+          {session.pendingSteer
+            ? `Steering: ${session.pendingSteer}`
+            : `${session.queue!.length} queued · ${session.queue![0].slice(0, 80)}`}
+        </div>
+      ) : null}
+
+      <textarea
+        ref={areaRef}
+        className="composer-input"
+        placeholder={
+          session.busy
+            ? busyEnter === 'steer'
+              ? 'Steer the running turn… (Enter)'
+              : 'Queue a follow-up… (Enter)'
+            : 'Build anything'
+        }
+        rows={2}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            send()
+          }
+        }}
+      />
+      <div className="composer-bar">
+        <div className="composer-left">
+          {onNewSession ? (
+            <button className="pill icon-pill" onClick={onNewSession} title="New session">
+              <IconPlus size={16} />
+            </button>
+          ) : null}
+          <button className="pill" onClick={() => setMenu(menu === 'mode' ? null : 'mode')} title="Permissions">
+            <ModeIcon mode={activeMode?.id ?? currentMode} size={14} />
+            {modeLabel(activeMode?.id ?? currentMode, activeMode?.name)}
+          </button>
+          {session.busy ? (
+            <button
+              className="pill"
+              title={
+                busyEnter === 'steer'
+                  ? 'Enter steers: cancels the current turn and sends this message immediately. Click to switch to queue.'
+                  : 'Enter queues: sends after the current turn finishes. Click to switch to steer.'
+              }
+              onClick={() => setBusyEnter(busyEnter === 'steer' ? 'queue' : 'steer')}
+            >
+              {busyEnter === 'steer' ? '↯ Steer' : '⏎ Queue'}
+            </button>
+          ) : null}
+          {effortOpt?.options?.length ? (
+            <button className="pill" onClick={() => setMenu(menu === 'effort' ? null : 'effort')} title="Reasoning effort">
+              <IconEffort size={14} />
+              {effortLabel(String(effortOpt.currentValue ?? ''))}
+            </button>
+          ) : null}
+        </div>
+        <div className="composer-right">
+          <button className="pill model-pill" onClick={() => setMenu(menu === 'model' ? null : 'model')} title="Model">
+            <BrandIcon value={String(modelOpt?.currentValue ?? '')} label={currentModel?.name} size={14} />
+            {modelLabel}
+          </button>
+          {session.busy ? (
+            <>
+              {text.trim() ? (
+                <button
+                  className="send-btn"
+                  onClick={send}
+                  title={busyEnter === 'steer' ? 'Steer (cancel current turn & send)' : 'Queue after this turn'}
+                >
+                  <IconArrowUp size={15} />
+                </button>
+              ) : null}
+              <button className="send-btn stop" onClick={onCancel} title="Stop">
+                <IconStop size={13} />
+              </button>
+            </>
+          ) : (
+            <button className="send-btn" onClick={send} disabled={!text.trim()} title="Send">
+              <IconArrowUp size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

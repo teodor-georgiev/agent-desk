@@ -1,0 +1,54 @@
+{
+  "name": "agent-desk",
+  "productName": "agent-desk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lean Electron desktop app hosting Command Code, Claude Code, Codex and OpenCode over ACP",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "node scripts/run-electron-vite.mjs dev",
+    "build": "electron-vite build",
+    "start": "node scripts/run-electron-vite.mjs preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "probe": "node scripts/probe-acp.mjs"
+  },
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "^0.120.1",
+    "@agentclientprotocol/codex-acp": "^2.18.0",
+    "@agentclientprotocol/sdk": "^2.16.1",
+    "diff": "^10.0.1",
+    "highlight.js": "^11.13.0",
+    "marked": "^18.4.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "build": {
+    "appId": "com.agentdesk.app",
+    "productName": "agent-desk",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "dir"
+      ],
+      "icon": "assets/icon.ico"
+    }
+  }
+}

@@ -1,0 +1,134 @@
+export type BackendId = 'commandcode' | 'claude' | 'codex' | 'opencode'
+export type Theme = 'light' | 'dark'
+
+export interface ConfigOptionValue {
+  value: string
+  name: string
+  description?: string
+}
+
+export interface ConfigOptionView {
+  id: string
+  name: string
+  category?: string
+  type: 'select' | 'boolean'
+  currentValue?: string | boolean
+  options?: ConfigOptionValue[]
+}
+
+export interface ModeView {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface ModesView {
+  current?: string
+  available: ModeView[]
+}
+
+export interface BackendInfo {
+  id: BackendId
+  label: string
+  available: boolean
+  version?: string
+  detail?: string
+}
+
+export interface ToolLocation {
+  path: string
+  line?: number
+}
+
+export interface ToolCallInfo {
+  id: string
+  title: string
+  kind?: string
+  status: 'pending' | 'in_progress' | 'completed' | 'failed'
+  locations?: ToolLocation[]
+  content?: unknown[]
+  rawInput?: unknown
+  rawOutput?: unknown
+}
+
+export interface PlanEntry {
+  content: string
+  priority?: string
+  status?: string
+}
+
+export interface PermissionOption {
+  optionId: string
+  name: string
+  kind?: string
+}
+
+export interface SessionSummary {
+  id: string
+  backend: BackendId
+  title?: string
+  cwd?: string
+  updatedAt?: string
+}
+
+export type AgentEvent =
+  | { type: 'session_started'; sessionId: string; backend: BackendId; cwd: string }
+  | { type: 'user_message'; sessionId: string; text: string }
+  | { type: 'message_chunk'; sessionId: string; text: string }
+  | { type: 'thought_chunk'; sessionId: string; text: string }
+  | { type: 'tool_call'; sessionId: string; toolCall: ToolCallInfo }
+  | { type: 'tool_call_update'; sessionId: string; toolCallId: string; patch: Partial<ToolCallInfo> }
+  | { type: 'plan'; sessionId: string; entries: PlanEntry[] }
+  | {
+      type: 'permission_request'
+      sessionId: string
+      requestId: string
+      toolCall?: Partial<ToolCallInfo> & { id?: string }
+      options: PermissionOption[]
+    }
+  | { type: 'permission_resolved'; sessionId: string; requestId: string }
+  | { type: 'mode_changed'; sessionId: string; modeId: string }
+  | { type: 'config_options'; sessionId: string; options: ConfigOptionView[] }
+  | { type: 'session_title'; sessionId: string; title: string }
+  | { type: 'usage'; sessionId: string; used?: number; size?: number; cost?: number; currency?: string }
+  | { type: 'turn_end'; sessionId: string; stopReason?: string }
+  | { type: 'error'; sessionId?: string; message: string }
+
+export interface CreateSessionOptions {
+  cwd: string
+  model?: string
+  effort?: string
+  mode?: string
+}
+
+export interface CreateSessionResult {
+  sessionId: string
+  configOptions: ConfigOptionView[]
+  modes?: ModesView | null
+}
+
+export interface AutostartPayload {
+  cwd?: string
+  prompt?: string
+}
+
+export interface AgentApi {
+  getBackends(): Promise<BackendInfo[]>
+  pickFolder(): Promise<string | null>
+  createSession(backend: BackendId, opts: CreateSessionOptions): Promise<CreateSessionResult>
+  prompt(sessionId: string, text: string): Promise<void>
+  cancel(sessionId: string): Promise<void>
+  respondPermission(sessionId: string, requestId: string, optionId: string | null): Promise<void>
+  setMode(sessionId: string, modeId: string): Promise<void>
+  setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOptionView[]>
+  disposeSession(sessionId: string): Promise<void>
+  listSessions(backend: BackendId): Promise<SessionSummary[]>
+  loadSession(backend: BackendId, sessionId: string, cwd?: string): Promise<CreateSessionResult>
+  reloadSession(sessionId: string): Promise<CreateSessionResult>
+  onEvent(cb: (ev: AgentEvent) => void): () => void
+  onAutostart(cb: (payload: AutostartPayload) => void): () => void
+  toggleFullscreen(): Promise<boolean>
+  isFullscreen(): Promise<boolean>
+  onFullscreen(cb: (fullscreen: boolean) => void): () => void
+  setTheme(theme: Theme): Promise<void>
+}

@@ -1,0 +1,41 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { AgentApi, AgentEvent, AutostartPayload, BackendId, CreateSessionOptions, Theme } from '../shared/types'
+
+const api: AgentApi = {
+  getBackends: () => ipcRenderer.invoke('agent:backends'),
+  pickFolder: () => ipcRenderer.invoke('agent:pickFolder'),
+  createSession: (backend: BackendId, opts: CreateSessionOptions) =>
+    ipcRenderer.invoke('agent:createSession', backend, opts),
+  prompt: (sessionId: string, text: string) => ipcRenderer.invoke('agent:prompt', sessionId, text),
+  cancel: (sessionId: string) => ipcRenderer.invoke('agent:cancel', sessionId),
+  respondPermission: (sessionId: string, requestId: string, optionId: string | null) =>
+    ipcRenderer.invoke('agent:respondPermission', sessionId, requestId, optionId),
+  setMode: (sessionId: string, modeId: string) => ipcRenderer.invoke('agent:setMode', sessionId, modeId),
+  setConfigOption: (sessionId: string, configId: string, value: string) =>
+    ipcRenderer.invoke('agent:setConfigOption', sessionId, configId, value),
+  disposeSession: (sessionId: string) => ipcRenderer.invoke('agent:disposeSession', sessionId),
+  listSessions: (backend: BackendId) => ipcRenderer.invoke('agent:listSessions', backend),
+  loadSession: (backend: BackendId, sessionId: string, cwd?: string) =>
+    ipcRenderer.invoke('agent:loadSession', backend, sessionId, cwd),
+  reloadSession: (sessionId: string) => ipcRenderer.invoke('agent:reloadSession', sessionId),
+  onEvent: (cb: (ev: AgentEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, ev: AgentEvent): void => cb(ev)
+    ipcRenderer.on('agent:event', listener)
+    return () => ipcRenderer.removeListener('agent:event', listener)
+  },
+  onAutostart: (cb: (payload: AutostartPayload) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: AutostartPayload): void => cb(payload)
+    ipcRenderer.on('agent:autostart', listener)
+    return () => ipcRenderer.removeListener('agent:autostart', listener)
+  },
+  setTheme: (theme: Theme) => ipcRenderer.invoke('app:setTheme', theme),
+  toggleFullscreen: () => ipcRenderer.invoke('app:toggleFullscreen'),
+  isFullscreen: () => ipcRenderer.invoke('app:isFullscreen'),
+  onFullscreen: (cb: (fullscreen: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, fullscreen: boolean): void => cb(fullscreen)
+    ipcRenderer.on('app:fullscreen', listener)
+    return () => ipcRenderer.removeListener('app:fullscreen', listener)
+  }
+}
+
+contextBridge.exposeInMainWorld('agentApi', api)
