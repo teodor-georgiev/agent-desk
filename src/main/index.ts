@@ -18,6 +18,88 @@ import type {
 
 nativeTheme.themeSource = 'dark'
 
+// --- multiple instances: every launch gets its own slot. Slot 1 keeps the default
+// userData; slots 2+ get an isolated AppData\Roaming\agent-desk-N profile so several
+// app windows can run side by side without Chromium cache / localStorage lock clashes.
+interface InstanceClaim {
+  instanceNo: number
+  lockFile: string | null
+  userData?: string
+}
+
+function readLockPid(file: string): number | null {
+  try {
+    const pid = Number(fs.readFileSync(file, 'utf8').trim())
+    return Number.isInteger(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
+}
+
+function isPidAlive(pid: number): boolean {
+  if (pid === process.pid) return true
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function claimInstanceSlot(): InstanceClaim {
+  // Explicit --user-data-dir profiles (QA / tests) keep their own path untouched.
+  if (process.argv.some((a) => a === '--user-data-dir' || a.startsWith('--user-data-dir='))) {
+    return { instanceNo: 1, lockFile: null }
+  }
+  try {
+    const appData = app.getPath('appData')
+    const baseName = app.getName() || 'agent-desk'
+    const instancesDir = path.join(appData, baseName, 'instances')
+    fs.mkdirSync(instancesDir, { recursive: true })
+    const tryClaim = (lockFile: string): boolean => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          fs.writeFileSync(lockFile, String(process.pid), { flag: 'wx' })
+          return true
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return false
+          const pid = readLockPid(lockFile)
+          if (pid && isPidAlive(pid)) return false
+          try {
+            fs.unlinkSync(lockFile)
+          } catch {
+            return false
+          }
+        }
+      }
+      return false
+    }
+    const primaryLock = path.join(instancesDir, '1.lock')
+    if (tryClaim(primaryLock)) return { instanceNo: 1, lockFile: primaryLock }
+    for (let n = 2; n <= 20; n++) {
+      const lock = path.join(instancesDir, `${n}.lock`)
+      if (tryClaim(lock)) return { instanceNo: n, lockFile: lock, userData: path.join(appData, `${baseName}-${n}`) }
+    }
+    return { instanceNo: 1, lockFile: null }
+  } catch {
+    return { instanceNo: 1, lockFile: null }
+  }
+}
+
+const instanceClaim = claimInstanceSlot()
+if (instanceClaim.userData) {
+  app.setPath('userData', instanceClaim.userData)
+}
+
+function releaseInstanceClaim(): void {
+  if (!instanceClaim.lockFile) return
+  try {
+    if (readLockPid(instanceClaim.lockFile) === process.pid) fs.unlinkSync(instanceClaim.lockFile)
+  } catch {
+    /* ignore */
+  }
+}
+
 let mainWindow: BrowserWindow | null = null
 let manager: SessionManager | null = null
 let terminals: TerminalManager | null = null
@@ -332,7 +414,7 @@ function createWindow(): void {
     minWidth: 640,
     minHeight: 440,
     backgroundColor: '#161616',
-    title: 'agent-desk',
+    title: instanceClaim.instanceNo > 1 ? `agent-desk #${instanceClaim.instanceNo}` : 'agent-desk',
     icon: path.join(app.getAppPath(), 'assets', 'icon.ico'),
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#181818', symbolColor: '#d8d8d8', height: 40 },
@@ -587,6 +669,14 @@ app.on('window-all-closed', () => {
   manager?.disposeAll()
   terminals?.disposeAll()
   if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('will-quit', () => {
+  releaseInstanceClaim()
+})
+
+process.on('exit', () => {
+  releaseInstanceClaim()
 })
 
 app.on('before-quit', () => {

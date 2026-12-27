@@ -78,13 +78,7 @@ export function Composer({
   const setBusyEnter = useApp((s) => s.setBusyEnter)
   const defaultModes = useApp((s) => s.defaultModes)
   const setDefaultMode = useApp((s) => s.setDefaultMode)
-  const delegateEnabled = !!session.delegateEnabled
-  const delegateMaxAgents = session.delegateMaxAgents
-  const delegateSmart = session.delegateSmart !== false
   const lastDelegateCount = session.lastDelegateCount
-  const setDelegateEnabled = useApp((s) => s.setDelegateEnabled)
-  const setDelegateMaxAgents = useApp((s) => s.setDelegateMaxAgents)
-  const setDelegateSmart = useApp((s) => s.setDelegateSmart)
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -323,62 +317,13 @@ export function Composer({
             <ModeIcon mode={activeMode?.id ?? currentMode} size={14} />
             {modeLabel(activeMode?.id ?? currentMode, activeMode?.name)}
           </button>
-          <button
-            className={`pill${delegateEnabled ? ' pill-active' : ''}`}
-            title={
-              delegateEnabled
-                ? `Delegation mode ON for this chat: prompts are delegated to subagents (${delegateSmart ? `smart — chosen from task complexity, up to ${delegateMaxAgents}` : `fixed — up to ${delegateMaxAgents}`}). Click to turn off.`
-                : 'Delegation mode for this chat: the agent splits tasks across subagents. Smart mode sizes the team to the task (max with the slider).'
-            }
-            onClick={() => setDelegateEnabled(session.id, !delegateEnabled)}
-          >
-            ⚡ Delegate
-          </button>
-          {delegateEnabled ? (
-            <>
-              <button
-                className="pill pill-active"
-                title={
-                  delegateSmart
-                    ? `Smart delegation ON: the number of subagents (up to ${delegateMaxAgents}) is chosen from each prompt's complexity — simple prompts aren't delegated at all. Click for a fixed team size.`
-                    : `Fixed delegation: every prompt uses up to ${delegateMaxAgents} subagents. Click for smart sizing.`
-                }
-                onClick={() => setDelegateSmart(session.id, !delegateSmart)}
-              >
-                {delegateSmart ? 'Auto' : 'Fixed'}
-              </button>
-              <label
-                className="delegate-range"
-                title={
-                  delegateSmart
-                    ? `Max subagents (cap for smart mode): ${delegateMaxAgents}`
-                    : `Max concurrent subagents: ${delegateMaxAgents}`
-                }
-              >
-                <input
-                  type="range"
-                  min={1}
-                  max={20}
-                  step={1}
-                  value={delegateMaxAgents}
-                  onChange={(e) => setDelegateMaxAgents(session.id, Number(e.target.value))}
-                  onMouseDown={(e) => e.stopPropagation()}
-                />
-                <span className="delegate-num">{delegateMaxAgents}</span>
-              </label>
-              {delegateSmart && lastDelegateCount != null ? (
-                <span
-                  className="delegate-decision"
-                  title={
-                    lastDelegateCount === 0
-                      ? 'Last prompt was simple — no delegation was added (agent answered directly).'
-                      : `Last prompt was delegated to ${lastDelegateCount} subagent${lastDelegateCount === 1 ? '' : 's'}.`
-                  }
-                >
-                  → {lastDelegateCount === 0 ? 'direct' : lastDelegateCount}
-                </span>
-              ) : null}
-            </>
+          {lastDelegateCount != null && lastDelegateCount > 0 ? (
+            <span
+              className="delegate-decision"
+              title={`Delegation is automatic: this task's complexity chose ${lastDelegateCount} subagent${lastDelegateCount === 1 ? '' : 's'} (max ${10}). Simple tasks stay with the main agent.`}
+            >
+              ⚡ auto {lastDelegateCount}
+            </span>
           ) : null}
           {session.busy ? (
             <button

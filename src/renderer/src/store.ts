@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type {
   AgentEvent,
   AttachmentImage,
+  AvailableCommand,
   BackendId,
   BackendInfo,
   CloneRepoResult,
@@ -14,6 +15,7 @@ import type {
   Theme,
   ToolCallInfo
 } from '../../shared/types'
+import { parseSlashInput, resolveSlashDispatch, slashCommandText } from './lib/slash'
 
 export type Item =
   | { kind: 'user'; id: string; text: string; images?: string[] }
@@ -39,6 +41,11 @@ export interface SubagentState {
   state?: string
   stopReason?: string
   text?: string
+  items?: Item[]
+  usage?: { used?: number; size?: number; cost?: number; currency?: string }
+  turns?: number
+  toolUses?: number
+  durationMs?: number
   updatedAt?: number
 }
 
@@ -57,12 +64,10 @@ export interface SessionState {
   stopReason?: string
   configOptions: ConfigOptionView[]
   modes: ModesView | null
+  availableCommands?: AvailableCommand[]
   pendingPermissions: PendingPermission[]
   usage?: { used?: number; size?: number; cost?: number; currency?: string }
   hintSent?: boolean
-  delegateEnabled: boolean
-  delegateMaxAgents: number
-  delegateSmart?: boolean
   lastDelegateCount?: number
 }
 
@@ -151,55 +156,7 @@ function loadDefaultModes(): Record<string, string> {
   return out
 }
 
-const DELEGATE_PREFS_KEY = 'agent-desk-delegate-per-chat'
-const DELEGATE_DEFAULT_MAX = 4
-
-interface DelegatePrefs {
-  enabled: boolean
-  maxAgents: number
-  smart: boolean
-}
-
-function clampDelegateMax(n: number): number {
-  return Math.max(1, Math.min(20, Math.round(Number.isFinite(n) ? n : DELEGATE_DEFAULT_MAX)))
-}
-
-function loadDelegatePrefs(): Record<string, DelegatePrefs> {
-  try {
-    const raw = localStorage.getItem(DELEGATE_PREFS_KEY)
-    if (!raw) return {}
-    const obj = JSON.parse(raw)
-    if (!obj || typeof obj !== 'object') return {}
-    const out: Record<string, DelegatePrefs> = {}
-    for (const [id, v] of Object.entries(obj)) {
-      if (!v || typeof v !== 'object') continue
-      const p = v as Partial<DelegatePrefs>
-      out[id] = {
-        enabled: !!p.enabled,
-        maxAgents: clampDelegateMax(Number(p.maxAgents ?? DELEGATE_DEFAULT_MAX)),
-        smart: p.smart !== false
-      }
-    }
-    return out
-  } catch {
-    return {}
-  }
-}
-
-const delegatePrefs = loadDelegatePrefs()
-
-function delegatePrefsFor(id: string): DelegatePrefs {
-  const p = delegatePrefs[id]
-  return p ? { ...p } : { enabled: false, maxAgents: DELEGATE_DEFAULT_MAX, smart: true }
-}
-
-function saveDelegatePrefs(): void {
-  try {
-    localStorage.setItem(DELEGATE_PREFS_KEY, JSON.stringify(delegatePrefs))
-  } catch {
-    /* ignore */
-  }
-}
+const AUTO_DELEGATE_MAX = 10
 
 function delegationDirective(maxAgents: number): string {
   return (
@@ -217,21 +174,21 @@ function withDelegation(text: string, maxAgents: number): string {
 }
 
 /**
- * Smart delegation: estimate from the prompt how complex it is and choose how
- * many subagents to allow (0 = don't delegate at all; capped by the user's max).
+ * Always-on automatic delegation: estimate the task's complexity from the
+ * prompt and choose how many subagents to allow (0 = let the main agent do it
+ * alone; plans/architecture get larger teams up to AUTO_DELEGATE_MAX).
  */
-function estimateDelegation(text: string, maxAgents: number): { count: number; reason: string } {
+function estimateDelegation(text: string): { count: number; reason: string } {
   const t = text.trim()
   const lower = t.toLowerCase()
-  const cap = clampDelegateMax(maxAgents)
   if (t.length < 20) return { count: 0, reason: 'too short to delegate' }
 
   const explicit = lower.match(
     /\b(?:use|spawn|run|send|delegate(?: to)?)\s+(?:up to\s+)?(\d{1,2})\s+(?:sub-?agents?|agents?|workers?)\b/
   )
   if (explicit) {
-    const n = clampDelegateMax(Number(explicit[1]))
-    return { count: Math.min(n, cap), reason: `prompt asked for ${n} agents` }
+    const n = Math.max(1, Math.min(AUTO_DELEGATE_MAX, Math.round(Number(explicit[1]))))
+    return { count: n, reason: `prompt asked for ${n} agents` }
   }
 
   let score = 0
@@ -264,7 +221,7 @@ function estimateDelegation(text: string, maxAgents: number): { count: number; r
   }
 
   const multiRe =
-    /\b(multiple|several|all the|each|every|across|modules?|components?|files?|folders?|subprojects?|packages?|datasets?|experiments?|benchmarks?|audit|migrat\w*|refactor\w*|research|survey|compare|comparison|analysis|analy[sz]e|implement|build|design|investigate|evaluate|optimi[sz]e)\b/g
+    /\b(multiple|several|all the|each|every|across|modules?|components?|files?|folders?|subprojects?|packages?|datasets?|experiments?|benchmarks?|audit|migrat\w*|refactor\w*|research|survey|compare|comparison|analysis|analy[sz]e|implement|build|design|investigate|evaluate|optimi[sz]e|milestones?|phases?|epics?|workstreams?|requirements?)\b/g
   const multi = (lower.match(multiRe) || []).length
   if (multi >= 2) {
     score += 1
@@ -285,6 +242,19 @@ function estimateDelegation(text: string, maxAgents: number): { count: number; r
     signals.push('many asks')
   }
 
+  const planLike =
+    /\b(plan|planning|roadmap|architecture|blueprint|strategy|technical design|design doc|implementation plan|work breakdown|project plan|migration plan|milestones?|multi-phase)\b/.test(
+      lower
+    )
+  if (planLike) {
+    score += 5
+    signals.push('plan / architecture')
+    if (bullets >= 4 || multi >= 4) {
+      score += 3
+      signals.push('plan with many parts')
+    }
+  }
+
   if (/\b(sub-?agents?|swarm|team of|parallel|delegate|split)\b/.test(lower)) {
     score += 2
     signals.push('asks for agents/parallel')
@@ -301,8 +271,9 @@ function estimateDelegation(text: string, maxAgents: number): { count: number; r
   else if (score <= 5) count = 3
   else if (score <= 7) count = 4
   else if (score <= 9) count = 6
-  else count = 8
-  count = Math.min(cap, count)
+  else if (score <= 11) count = 8
+  else count = 10
+  count = Math.min(AUTO_DELEGATE_MAX, count)
   return { count, reason: `complexity ${score} (${signals.join(', ') || 'multi-part'})` }
 }
 
@@ -369,7 +340,6 @@ function closeThoughts(items: Item[]): Item[] {
 }
 
 function newSessionState(id: string, backend: BackendId, cwd: string): SessionState {
-  const dp = delegatePrefsFor(id)
   return {
     id,
     backend,
@@ -379,10 +349,7 @@ function newSessionState(id: string, backend: BackendId, cwd: string): SessionSt
     queue: [],
     configOptions: [],
     modes: null,
-    pendingPermissions: [],
-    delegateEnabled: dp.enabled,
-    delegateMaxAgents: dp.maxAgents,
-    delegateSmart: dp.smart
+    pendingPermissions: []
   }
 }
 
@@ -459,9 +426,6 @@ interface AppState {
   toggleFullscreen: () => Promise<void>
   setTheme: (t: Theme) => void
   setBusyEnter: (m: 'steer' | 'queue') => void
-  setDelegateEnabled: (sessionId: string, v: boolean) => void
-  setDelegateMaxAgents: (sessionId: string, n: number) => void
-  setDelegateSmart: (sessionId: string, v: boolean) => void
 }
 
 function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
@@ -515,9 +479,12 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
   const subagentLaunchOf = (tc: ToolCallInfo): { role: string; title: string; prompt?: string } | null => {
     const ri: any = tc.rawInput
     if (!ri || typeof ri !== 'object') return null
-    const role = typeof ri.subagent_type === 'string' && ri.subagent_type.trim() ? ri.subagent_type.trim() : ''
-    if (!role) return null
+    const type = typeof ri.subagent_type === 'string' && ri.subagent_type.trim() ? ri.subagent_type.trim() : ''
+    const isAgentTool = /^agent$/i.test((tc.title ?? '').trim()) || !!type
+    if (!isAgentTool) return null
     const prompt = typeof ri.prompt === 'string' ? ri.prompt : undefined
+    if (!prompt && !type) return null
+    const role = type || 'general'
     const title =
       typeof ri.description === 'string' && ri.description.trim() ? ri.description.trim() : tc.title || role
     return { role, title, prompt }
@@ -525,6 +492,72 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
 
   const subagentStateOf = (status: ToolCallInfo['status']): string =>
     status === 'completed' ? 'idle' : status === 'failed' ? 'failed' : status === 'in_progress' ? 'running' : 'pending'
+
+  const closeSubStreaming = (sub: SubagentState): void => {
+    if (!sub.items) return
+    let any = false
+    const next = sub.items.map((it) => {
+      if ((it.kind === 'assistant' || it.kind === 'thought') && it.streaming) {
+        any = true
+        return { ...it, streaming: false } as Item
+      }
+      return it
+    })
+    if (any) sub.items = next
+  }
+
+  const deepText = (v: unknown, depth = 0): string => {
+    if (depth > 5 || v == null) return ''
+    if (typeof v === 'string') return v
+    if (Array.isArray(v)) {
+      return v
+        .map((x) => deepText(x, depth + 1))
+        .filter(Boolean)
+        .join('\n')
+    }
+    if (typeof v === 'object') {
+      const o = v as Record<string, unknown>
+      if (typeof o.text === 'string' && (o.type === 'text' || o.type === undefined)) return o.text
+      if (o.content !== undefined) return deepText(o.content, depth + 1)
+      if (o.output !== undefined) return deepText(o.output, depth + 1)
+      if (o.result !== undefined) return deepText(o.result, depth + 1)
+    }
+    return ''
+  }
+
+  const subAppendChunk = (sub: SubagentState, text: string, thought: boolean): void => {
+    sub.items = [...(sub.items ?? [])]
+    const items = sub.items
+    const closeKind = thought ? 'assistant' : 'thought'
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (it.kind === closeKind && it.streaming) items[i] = { ...it, streaming: false }
+    }
+    const last = items[items.length - 1]
+    if (thought) {
+      if (last && last.kind === 'thought' && last.streaming) {
+        items[items.length - 1] = { ...last, text: last.text + text }
+      } else {
+        items.push({ kind: 'thought', id: nid(), text, streaming: true, startedAt: Date.now() })
+      }
+    } else if (last && last.kind === 'assistant' && last.streaming) {
+      items[items.length - 1] = { ...last, text: last.text + text }
+    } else {
+      items.push({ kind: 'assistant', id: nid(), text, streaming: true })
+    }
+  }
+
+  const subSetResultText = (sub: SubagentState, text: string): void => {
+    if (!text.trim()) return
+    sub.items = [...(sub.items ?? [])]
+    const items = sub.items
+    const last = items[items.length - 1]
+    if (last && last.kind === 'assistant' && text.startsWith(last.text)) {
+      items[items.length - 1] = { ...last, text, streaming: false }
+    } else {
+      items.push({ kind: 'assistant', id: nid(), text, streaming: false })
+    }
+  }
 
   for (const ev of batch) {
     if (ev.type === 'session_started') {
@@ -607,6 +640,11 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
         if (d.subagents?.some((x) => x.id === subId)) {
           const sub = subagentFor(d, subId)
           if (ev.patch.status) sub.state = subagentStateOf(ev.patch.status)
+          const txt = deepText(ev.patch.content) || deepText(ev.patch.rawOutput)
+          if (txt) subSetResultText(sub, txt)
+          if (ev.patch.status && ev.patch.status !== 'in_progress' && ev.patch.status !== 'pending') {
+            closeSubStreaming(sub)
+          }
           sub.updatedAt = Date.now()
         }
         break
@@ -651,6 +689,11 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
         )
         break
       }
+      case 'available_commands': {
+        const d = draftFor(ev.sessionId)!
+        d.availableCommands = ev.commands
+        break
+      }
       case 'usage': {
         const d = draftFor(ev.sessionId)!
         d.usage = { used: ev.used, size: ev.size, cost: ev.cost, currency: ev.currency }
@@ -663,7 +706,10 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
         if (ev.role !== undefined) sub.role = ev.role
         if (ev.description !== undefined) sub.description = ev.description
         if (ev.cwd !== undefined) sub.cwd = ev.cwd
-        if (ev.state !== undefined) sub.state = ev.state
+        if (ev.state !== undefined) {
+          sub.state = ev.state
+          if (ev.state !== 'running' && ev.state !== 'pending') closeSubStreaming(sub)
+        }
         if (ev.stopReason !== undefined) sub.stopReason = ev.stopReason
         sub.updatedAt = Date.now()
         break
@@ -678,10 +724,57 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
       case 'subagent_chunk': {
         const d = draftFor(ev.sessionId)!
         const sub = subagentFor(d, ev.subagentId)
+        subAppendChunk(sub, ev.text, !!ev.thought)
         if (!ev.thought) {
-          const prev = sub.text ?? ''
-          sub.text = (prev + ev.text).slice(-1200)
+          sub.text = ((sub.text ?? '') + ev.text).slice(-1200)
         }
+        sub.updatedAt = Date.now()
+        break
+      }
+      case 'subagent_tool': {
+        const d = draftFor(ev.sessionId)!
+        const sub = subagentFor(d, ev.subagentId)
+        sub.items = [...(sub.items ?? [])]
+        const sidx = sub.items.findIndex((it) => it.kind === 'tool' && it.toolCall.id === ev.toolCall.id)
+        if (sidx >= 0) {
+          const t = sub.items[sidx] as Extract<Item, { kind: 'tool' }>
+          sub.items[sidx] = { ...t, toolCall: ev.toolCall }
+        } else {
+          sub.items.push({ kind: 'tool', id: nid(), toolCall: ev.toolCall })
+        }
+        sub.updatedAt = Date.now()
+        break
+      }
+      case 'subagent_tool_update': {
+        const d = draftFor(ev.sessionId)!
+        const sub = subagentFor(d, ev.subagentId)
+        sub.items = [...(sub.items ?? [])]
+        const sidx = sub.items.findIndex((it) => it.kind === 'tool' && it.toolCall.id === ev.toolCallId)
+        if (sidx >= 0) {
+          const t = sub.items[sidx] as Extract<Item, { kind: 'tool' }>
+          sub.items[sidx] = { ...t, toolCall: { ...t.toolCall, ...ev.patch } }
+        }
+        sub.updatedAt = Date.now()
+        break
+      }
+      case 'subagent_usage': {
+        const d = draftFor(ev.sessionId)!
+        const sub = subagentFor(d, ev.subagentId)
+        sub.usage = { used: ev.used, size: ev.size, cost: ev.cost, currency: ev.currency }
+        sub.updatedAt = Date.now()
+        break
+      }
+      case 'subagent_result': {
+        const d = draftFor(ev.sessionId)!
+        const sub = subagentFor(d, ev.subagentId)
+        if (ev.text) subSetResultText(sub, ev.text)
+        if (ev.state) sub.state = ev.state
+        if (ev.role && !sub.role) sub.role = ev.role
+        if (ev.used != null) sub.usage = { ...(sub.usage ?? {}), used: ev.used }
+        if (ev.turns != null) sub.turns = ev.turns
+        if (ev.toolUses != null) sub.toolUses = ev.toolUses
+        if (ev.durationMs != null) sub.durationMs = ev.durationMs
+        closeSubStreaming(sub)
         sub.updatedAt = Date.now()
         break
       }
@@ -887,8 +980,18 @@ export const useApp = create<AppState>((set, get) => ({
       set((st) => {
         const existing = st.sessions[res.sessionId]
         const session: SessionState = existing
-          ? { ...existing, configOptions: res.configOptions, modes: res.modes ?? existing.modes }
-          : { ...newSessionState(res.sessionId, backend, cwd), configOptions: res.configOptions, modes: res.modes ?? null }
+          ? {
+              ...existing,
+              configOptions: res.configOptions,
+              modes: res.modes ?? existing.modes,
+              availableCommands: res.availableCommands ?? existing.availableCommands
+            }
+          : {
+              ...newSessionState(res.sessionId, backend, cwd),
+              configOptions: res.configOptions,
+              modes: res.modes ?? null,
+              availableCommands: res.availableCommands ?? []
+            }
         return {
           sessions: { ...st.sessions, [res.sessionId]: session },
           order: st.order.includes(res.sessionId) ? st.order : [...st.order, res.sessionId],
@@ -925,7 +1028,13 @@ export const useApp = create<AppState>((set, get) => ({
           ...s,
           sessions: {
             ...s.sessions,
-            [summary.id]: { ...cur, configOptions: res.configOptions, modes: res.modes ?? cur.modes, loading: false }
+            [summary.id]: {
+              ...cur,
+              configOptions: res.configOptions,
+              modes: res.modes ?? cur.modes,
+              availableCommands: res.availableCommands ?? cur.availableCommands ?? [],
+              loading: false
+            }
           }
         }
         return reduceBatch(base, replay)
@@ -967,7 +1076,16 @@ export const useApp = create<AppState>((set, get) => ({
         if (!c) return {}
         const base: AppState = {
           ...s,
-          sessions: { ...s.sessions, [sid]: { ...c, configOptions: res.configOptions, modes: res.modes ?? c.modes, loading: false } }
+          sessions: {
+            ...s.sessions,
+            [sid]: {
+              ...c,
+              configOptions: res.configOptions,
+              modes: res.modes ?? c.modes,
+              availableCommands: res.availableCommands ?? c.availableCommands ?? [],
+              loading: false
+            }
+          }
         }
         return reduceBatch(base, replay)
       })
@@ -1020,6 +1138,11 @@ export const useApp = create<AppState>((set, get) => ({
     if (!sid || (!t && !hasImages)) return
     const cur = sessions[sid]
     if (!cur) return
+    const slash = hasImages ? null : parseSlashInput(t)
+    if (slash && cur.busy) {
+      set({ toast: `Cannot run /${slash.name} while the agent is working — wait for the current turn to finish.` })
+      return
+    }
     if (cur.busy) {
       if (!t) return
       if (busyEnter === 'steer') {
@@ -1056,9 +1179,18 @@ export const useApp = create<AppState>((set, get) => ({
         }
       }
     })
-    const withHint = !cur.hintSent && t.length > 0
+    const withHint = !cur.hintSent && t.length > 0 && !slash
     let outbound = t
-    if (t.length > 0) {
+    if (slash) {
+      const dispatch = resolveSlashDispatch(slash.name, cur.availableCommands ?? [])
+      const target = dispatch.kind === 'agent' ? dispatch.name : slash.name
+      outbound = slashCommandText(target, slash.args)
+      set((s) => {
+        const c = s.sessions[sid]
+        if (!c) return {}
+        return { sessions: { ...s.sessions, [sid]: { ...c, lastDelegateCount: 0 } } }
+      })
+    } else if (t.length > 0) {
       const st = get()
       outbound = `${projectContext({
         cwd: st.cwd,
@@ -1067,19 +1199,14 @@ export const useApp = create<AppState>((set, get) => ({
         projectMemory: st.projectMemory,
         projectUploads: st.projectUploads
       })}\n\n${outbound}`
-      if (cur.delegateEnabled) {
-        const smart = cur.delegateSmart !== false
-        const decision = smart
-          ? estimateDelegation(t, cur.delegateMaxAgents)
-          : { count: cur.delegateMaxAgents, reason: 'fixed' }
-        const n = decision.count
-        set((s) => {
-          const c = s.sessions[sid]
-          if (!c) return {}
-          return { sessions: { ...s.sessions, [sid]: { ...c, lastDelegateCount: n } } }
-        })
-        if (n > 0) outbound = withDelegation(outbound, n)
-      }
+      const decision = estimateDelegation(t)
+      const n = decision.count
+      set((s) => {
+        const c = s.sessions[sid]
+        if (!c) return {}
+        return { sessions: { ...s.sessions, [sid]: { ...c, lastDelegateCount: n } } }
+      })
+      if (n > 0) outbound = withDelegation(outbound, n)
     }
     if (withHint) outbound = `${outbound}\n\n${DATA_VIZ_HINT}`
     if (withHint) {
@@ -1444,43 +1571,6 @@ export const useApp = create<AppState>((set, get) => ({
     } catch {
       /* ignore */
     }
-  },
-
-  setDelegateEnabled(sessionId, v) {
-    set((s) => {
-      const c = s.sessions[sessionId]
-      if (!c) return {}
-      return { sessions: { ...s.sessions, [sessionId]: { ...c, delegateEnabled: v } } }
-    })
-    const c = get().sessions[sessionId]
-    if (!c) return
-    delegatePrefs[sessionId] = { enabled: v, maxAgents: c.delegateMaxAgents, smart: c.delegateSmart !== false }
-    saveDelegatePrefs()
-  },
-
-  setDelegateMaxAgents(sessionId, n) {
-    const v = clampDelegateMax(n)
-    set((s) => {
-      const c = s.sessions[sessionId]
-      if (!c) return {}
-      return { sessions: { ...s.sessions, [sessionId]: { ...c, delegateMaxAgents: v } } }
-    })
-    const c = get().sessions[sessionId]
-    if (!c) return
-    delegatePrefs[sessionId] = { enabled: c.delegateEnabled, maxAgents: v, smart: c.delegateSmart !== false }
-    saveDelegatePrefs()
-  },
-
-  setDelegateSmart(sessionId, v) {
-    set((s) => {
-      const c = s.sessions[sessionId]
-      if (!c) return {}
-      return { sessions: { ...s.sessions, [sessionId]: { ...c, delegateSmart: v, lastDelegateCount: undefined } } }
-    })
-    const c = get().sessions[sessionId]
-    if (!c) return
-    delegatePrefs[sessionId] = { enabled: c.delegateEnabled, maxAgents: c.delegateMaxAgents, smart: v }
-    saveDelegatePrefs()
   },
 
   handleEvent(ev) {

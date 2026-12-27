@@ -6,6 +6,7 @@ import type { ClientContext, SessionNotification, RequestPermissionRequest, Requ
 import type {
   AgentEvent,
   AttachmentImage,
+  AvailableCommand,
   BackendId,
   ConfigOptionView,
   ModesView,
@@ -166,6 +167,24 @@ export function mapModes(modes: any): ModesView | null {
         }))
       : []
   }
+}
+
+export function mapAvailableCommands(list: unknown): AvailableCommand[] {
+  if (!Array.isArray(list)) return []
+  const out: AvailableCommand[] = []
+  for (const c of list) {
+    if (!c || typeof c !== 'object') continue
+    const cmd = c as any
+    if (cmd.type !== undefined && cmd.type !== 'command') continue
+    const name = typeof cmd.name === 'string' ? cmd.name.trim() : ''
+    if (!name) continue
+    out.push({
+      name,
+      description: typeof cmd.description === 'string' ? cmd.description : '',
+      inputHint: typeof cmd.input?.hint === 'string' && cmd.input.hint.trim() ? cmd.input.hint : undefined
+    })
+  }
+  return out
 }
 
 export class AcpSession {
@@ -453,6 +472,32 @@ export class AcpSession {
           if (text) this.emit({ type: 'subagent_prompt', sessionId: root, subagentId: sid, text })
           break
         }
+        case 'tool_call': {
+          this.emit({ type: 'subagent_tool', sessionId: root, subagentId: sid, toolCall: mapToolCall(u) })
+          break
+        }
+        case 'tool_call_update': {
+          this.emit({
+            type: 'subagent_tool_update',
+            sessionId: root,
+            subagentId: sid,
+            toolCallId: String(u.toolCallId ?? ''),
+            patch: mapToolPatch(u)
+          })
+          break
+        }
+        case 'usage_update': {
+          this.emit({
+            type: 'subagent_usage',
+            sessionId: root,
+            subagentId: sid,
+            used: typeof u.used === 'number' ? u.used : undefined,
+            size: typeof u.size === 'number' ? u.size : undefined,
+            cost: typeof u.cost?.amount === 'number' ? u.cost.amount : undefined,
+            currency: u.cost?.currency ?? undefined
+          })
+          break
+        }
         default:
           break
       }
@@ -508,6 +553,10 @@ export class AcpSession {
         if (typeof u.title === 'string' && u.title) {
           this.emit({ type: 'session_title', sessionId: sid, title: u.title })
         }
+        break
+      }
+      case 'available_commands_update': {
+        this.emit({ type: 'available_commands', sessionId: sid, commands: mapAvailableCommands(u.availableCommands) })
         break
       }
       case 'usage_update': {

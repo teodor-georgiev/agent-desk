@@ -6,6 +6,7 @@ import { PermissionPrompt } from './PermissionPrompt'
 import { Composer } from './Composer'
 import { QueuePanel } from './QueuePanel'
 import { SubagentPanel } from './SubagentPanel'
+import { SubagentView } from './SubagentView'
 import { IconBrain, IconCheck, IconClose, IconCopy, IconFolderOpen, IconPlus, IconRotate } from './Icons'
 
 const PANE_MIME = 'application/x-agent-pane'
@@ -294,6 +295,7 @@ export function ChatView({
   const focused = useApp((s) => (sessionId ? s.activeId === sessionId : false))
   const [dropSide, setDropSide] = useState<'left' | 'right' | null>(null)
   const [visibleCount, setVisibleCount] = useState(TRANSCRIPT_PAGE)
+  const [subView, setSubView] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const wasLoadingRef = useRef(false)
@@ -320,6 +322,10 @@ export function ChatView({
       setVisibleCount(TRANSCRIPT_PAGE)
     }
   }, [session?.loading, session?.id])
+
+  useEffect(() => {
+    setSubView(null)
+  }, [session?.id])
 
   useLayoutEffect(() => {
     const el = scrollRef.current
@@ -349,6 +355,9 @@ export function ChatView({
 
   const lastItem = session.items[session.items.length - 1]
   const showWorking = session.busy && (!lastItem || (lastItem.kind !== 'assistant' && lastItem.kind !== 'thought'))
+  const subs = session.subagents ?? []
+  const activeSub = subView ? subs.find((x) => x.id === subView) : undefined
+  const renderItem = (it: Item): React.JSX.Element => <ItemView key={it.id} item={it} />
 
   return (
     <main
@@ -380,47 +389,81 @@ export function ChatView({
     >
       <SessionHeader session={session} />
       <QueuePanel session={session} />
-      <SubagentPanel session={session} />
-      {session.plan && session.plan.length > 0 ? (
-        <StepsPanel session={session} onDismiss={() => useApp.getState().clearPlan(session.id)} />
-      ) : null}
-      <div
-        className="transcript"
-        ref={scrollRef}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
-          if (el.scrollTop < 40 && start > 0) loadEarlier()
-        }}
-      >
-        {session.loading && session.items.length === 0 ? <div className="working">Loading session…</div> : null}
-        {start > 0 ? (
-          <button className="transcript-earlier" onClick={loadEarlier}>
-            ↑ Show earlier ({start} hidden)
+      {subs.length > 0 ? (
+        <div className="subagent-tabs" role="tablist">
+          <button
+            className={`subagent-tab${activeSub ? '' : ' active'}`}
+            role="tab"
+            aria-selected={!activeSub}
+            onClick={() => setSubView(null)}
+            title="Back to the main chat"
+          >
+            Chat
           </button>
-        ) : null}
-        {session.items.slice(start).map((it) => (
-          <ItemView key={it.id} item={it} />
-        ))}
-        {showWorking ? <div className="working">Working…</div> : null}
-      </div>
-      <div className="bottom">
-        {session.pendingPermissions.map((p) => (
-          <PermissionPrompt
-            key={p.requestId}
-            perm={p}
-            onAnswer={(oid) => void answerPermission(p.requestId, oid, session.id)}
-          />
-        ))}
-        <Composer
-          session={session}
-          onSend={(t, imgs) => void sendPrompt(t, session.id, imgs)}
-          onCancel={() => void cancel(session.id)}
-          onConfig={(id, v) => void setConfig(id, v, session.id)}
-          onMode={(id) => void setMode(id, session.id)}
-          onNewSession={() => void useApp.getState().newSession()}
-        />
-      </div>
+          {subs.map((sa) => {
+            const st = sa.state || (sa.stopReason ? 'idle' : 'running')
+            return (
+              <button
+                key={sa.id}
+                className={`subagent-tab${subView === sa.id ? ' active' : ''}${st === 'running' ? ' running' : ''}`}
+                role="tab"
+                aria-selected={subView === sa.id}
+                title={`${sa.role ? sa.role + ' · ' : ''}${sa.title || sa.description || sa.id}\n${st}${sa.stopReason ? ' · ' + sa.stopReason : ''}`}
+                onClick={() => setSubView(sa.id)}
+              >
+                <span className={`sa-dot${st === 'running' ? ' on' : ''}`} />
+                {sa.role ? <span className="st-role">{sa.role}</span> : null}
+                <span className="st-title">{sa.title || sa.description || sa.id.slice(0, 8)}</span>
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+      {activeSub ? (
+        <SubagentView sub={activeSub} renderItem={renderItem} />
+      ) : (
+        <>
+          <SubagentPanel session={session} onOpen={(id) => setSubView(id)} />
+          {session.plan && session.plan.length > 0 ? (
+            <StepsPanel session={session} onDismiss={() => useApp.getState().clearPlan(session.id)} />
+          ) : null}
+          <div
+            className="transcript"
+            ref={scrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget
+              stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+              if (el.scrollTop < 40 && start > 0) loadEarlier()
+            }}
+          >
+            {session.loading && session.items.length === 0 ? <div className="working">Loading session…</div> : null}
+            {start > 0 ? (
+              <button className="transcript-earlier" onClick={loadEarlier}>
+                ↑ Show earlier ({start} hidden)
+              </button>
+            ) : null}
+            {session.items.slice(start).map(renderItem)}
+            {showWorking ? <div className="working">Working…</div> : null}
+          </div>
+          <div className="bottom">
+            {session.pendingPermissions.map((p) => (
+              <PermissionPrompt
+                key={p.requestId}
+                perm={p}
+                onAnswer={(oid) => void answerPermission(p.requestId, oid, session.id)}
+              />
+            ))}
+            <Composer
+              session={session}
+              onSend={(t, imgs) => void sendPrompt(t, session.id, imgs)}
+              onCancel={() => void cancel(session.id)}
+              onConfig={(id, v) => void setConfig(id, v, session.id)}
+              onMode={(id) => void setMode(id, session.id)}
+              onNewSession={() => void useApp.getState().newSession()}
+            />
+          </div>
+        </>
+      )}
     </main>
   )
 }

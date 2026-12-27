@@ -48,3 +48,21 @@ restart needed in unpackaged runs:
 So the update loop is simply: edit source → save → the running app rebuilds
 and applies it on its own. `npm run dev` additionally gives instant Vite HMR
 for renderer edits.
+
+## Multiple instances
+
+Every launch of the app (shortcut, `launch.cmd`, exe) starts a new process:
+
+- Instance slots are claimed with lock files in
+  `AppData\Roaming\agent-desk\instances\<N>.lock` (PID inside; stale locks are
+  cleaned when their PID is dead, and released on graceful quit).
+- Slot 1 uses the default profile (`AppData\Roaming\agent-desk`); slots 2+ get
+  their own profile (`AppData\Roaming\agent-desk-2`, `-3`, …) so each window
+  has separate Chromium cache/localStorage — no lock clashes between them.
+  Extra windows are titled `agent-desk #N`.
+- Explicit `--user-data-dir=…` profiles (QA/test runs) bypass slot claiming.
+
+Shortcut (`Desktop\agent-desk.lnk`) runs the packaged build in
+`dist\win-unpacked`; after source changes that must reach the packaged app,
+sync `out/` (+ `package.json`) into `dist\win-unpacked\resources\app\`
+(asar is disabled, plain files) or run `npm run package`.

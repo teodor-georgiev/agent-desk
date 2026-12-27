@@ -4,6 +4,7 @@ import path from 'node:path'
 import type {
   AgentEvent,
   AttachmentImage,
+  AvailableCommand,
   BackendId,
   BackendInfo,
   ConfigOptionView,
@@ -12,8 +13,9 @@ import type {
   ModesView,
   SessionSummary
 } from '../shared/types'
-import { AcpSession, mapConfigOptions, mapModes } from './acp/session'
+import { AcpSession, mapAvailableCommands, mapConfigOptions, mapModes } from './acp/session'
 import { detectBackends, getBackendDefs, type SpawnSpec } from './backends'
+import { CommandCodeDiskWatcher } from './commandcodeDisk'
 
 interface LiveSession {
   id: string
@@ -22,6 +24,7 @@ interface LiveSession {
   acp: AcpSession
   configOptions: ConfigOptionView[]
   modes: ModesView | null
+  availableCommands: AvailableCommand[]
   title?: string
 }
 
@@ -34,6 +37,7 @@ export interface SessionManagerOptions {
 export class SessionManager {
   private sessions = new Map<string, LiveSession>()
   private acpPool = new Map<BackendId, Promise<AcpSession>>()
+  private ccWatchers = new Map<string, CommandCodeDiskWatcher>()
   private broadcast: (ev: AgentEvent) => void
   private log: (line: string) => void
   private appRoot: string
@@ -126,6 +130,10 @@ export class SessionManager {
       const s = this.sessions.get(ev.sessionId)
       if (s && s.modes) s.modes = { ...s.modes, current: ev.modeId }
     }
+    if (ev.type === 'available_commands' && ev.sessionId) {
+      const s = this.sessions.get(ev.sessionId)
+      if (s) s.availableCommands = ev.commands
+    }
     this.broadcast(ev)
   }
 
@@ -156,7 +164,8 @@ export class SessionManager {
       cwd,
       acp,
       configOptions: mapConfigOptions(res.configOptions),
-      modes: mapModes(res.modes)
+      modes: mapModes(res.modes),
+      availableCommands: mapAvailableCommands(res.availableCommands)
     }
     this.sessions.set(sessionId, live)
     this.broadcast({ type: 'session_started', sessionId, backend, cwd })
@@ -187,7 +196,7 @@ export class SessionManager {
         this.log(`[createSession] mode apply failed: ${String((e as Error)?.message ?? e)}`)
       }
     }
-    return { sessionId, configOptions: live.configOptions, modes: live.modes }
+    return { sessionId, configOptions: live.configOptions, modes: live.modes, availableCommands: live.availableCommands }
   }
 
   async loadSession(backend: BackendId, sessionId: string, cwd?: string): Promise<CreateSessionResult> {
@@ -199,7 +208,8 @@ export class SessionManager {
       cwd: dir,
       acp,
       configOptions: [],
-      modes: null
+      modes: null,
+      availableCommands: []
     }
     this.sessions.set(sessionId, live)
     try {
@@ -208,12 +218,13 @@ export class SessionManager {
       this.log(`[loadSession] ${sessionId} took ${Date.now() - t0}ms`)
       live.configOptions = mapConfigOptions(res?.configOptions)
       live.modes = mapModes(res?.modes)
+      live.availableCommands = mapAvailableCommands(res?.availableCommands)
     } catch (e) {
       this.sessions.delete(sessionId)
       throw e
     }
     this.broadcast({ type: 'session_started', sessionId, backend, cwd: dir })
-    return { sessionId, configOptions: live.configOptions, modes: live.modes }
+    return { sessionId, configOptions: live.configOptions, modes: live.modes, availableCommands: live.availableCommands }
   }
 
   async reloadSession(sessionId: string): Promise<CreateSessionResult> {
@@ -254,6 +265,7 @@ export class SessionManager {
 
   async prompt(sessionId: string, text: string, images?: AttachmentImage[]): Promise<void> {
     const live = this.requireSession(sessionId)
+    if (live.backend === 'commandcode') this.ensureCcWatcher(live)
     try {
       const res = await live.acp.prompt(sessionId, text, images)
       this.broadcast({ type: 'turn_end', sessionId, stopReason: res?.stopReason })
@@ -261,6 +273,20 @@ export class SessionManager {
       this.broadcast({ type: 'error', sessionId, message: String((e as Error)?.message ?? e) })
       this.broadcast({ type: 'turn_end', sessionId, stopReason: 'error' })
     }
+  }
+
+  private ensureCcWatcher(live: LiveSession): void {
+    if (this.ccWatchers.has(live.id)) return
+    const watcher = new CommandCodeDiskWatcher(
+      live.id,
+      (r) => {
+        if (!this.sessions.has(live.id)) return
+        this.handleEvent({ type: 'subagent_result', sessionId: live.id, ...r })
+      },
+      (line) => this.log(`[cc-disk] ${line}`)
+    )
+    this.ccWatchers.set(live.id, watcher)
+    watcher.start()
   }
 
   async cancel(sessionId: string): Promise<void> {
@@ -288,6 +314,11 @@ export class SessionManager {
 
   disposeSession(sessionId: string): void {
     this.sessions.delete(sessionId)
+    const watcher = this.ccWatchers.get(sessionId)
+    if (watcher) {
+      watcher.stop()
+      this.ccWatchers.delete(sessionId)
+    }
   }
 
   async listSessions(backend: BackendId): Promise<SessionSummary[]> {
@@ -366,6 +397,8 @@ export class SessionManager {
 
   disposeAll(): void {
     this.sessions.clear()
+    for (const w of this.ccWatchers.values()) w.stop()
+    this.ccWatchers.clear()
     const pool = [...this.acpPool.values()]
     this.acpPool.clear()
     for (const p of pool) {

@@ -75,20 +75,23 @@ export default function App(): React.JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
+        e.stopPropagation()
         const st = useApp.getState()
         st.setPaletteOpen(!st.paletteOpen)
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault()
+        e.stopPropagation()
         useApp.getState().toggleSidebar()
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === '`' || e.code === 'Backquote')) {
         e.preventDefault()
+        e.stopPropagation()
         useApp.getState().toggleTerminal()
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
   useEffect(() => {
@@ -266,9 +269,9 @@ export default function App(): React.JSX.Element {
           className="panes"
           style={{
             gridTemplateColumns:
-              cols === 1 ? 'minmax(0, 1fr)' : colWeights.map((w) => `minmax(0, ${w.toFixed(4)}fr)`).join(' 6px '),
+              cols === 1 ? 'minmax(0, 1fr)' : colWeights.map((w) => `minmax(0, ${w.toFixed(4)}fr)`).join(' 1px '),
             gridTemplateRows:
-              rows === 1 ? 'minmax(0, 1fr)' : rowWeights.map((w) => `minmax(0, ${w.toFixed(4)}fr)`).join(' 6px ')
+              rows === 1 ? 'minmax(0, 1fr)' : rowWeights.map((w) => `minmax(0, ${w.toFixed(4)}fr)`).join(' 1px ')
           }}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes(SESSION_MIME)) {

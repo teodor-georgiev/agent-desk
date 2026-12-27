@@ -61,6 +61,12 @@ export function CommandPalette(): React.JSX.Element | null {
     })
     out.push({ id: 'act:sidebar', label: 'Toggle sidebar', hint: 'Ctrl+B', run: () => st.toggleSidebar() })
     out.push({
+      id: 'act:terminal',
+      label: st.terminalOpen ? 'Hide terminal' : 'Show terminal',
+      hint: 'Ctrl+`',
+      run: () => st.toggleTerminal()
+    })
+    out.push({
       id: 'act:fullscreen',
       label: 'Toggle fullscreen',
       hint: 'F11',

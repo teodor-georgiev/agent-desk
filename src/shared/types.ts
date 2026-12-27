@@ -27,6 +27,12 @@ export interface ModesView {
   available: ModeView[]
 }
 
+export interface AvailableCommand {
+  name: string
+  description: string
+  inputHint?: string
+}
+
 export interface BackendInfo {
   id: BackendId
   label: string
@@ -90,6 +96,7 @@ export type AgentEvent =
   | { type: 'mode_changed'; sessionId: string; modeId: string }
   | { type: 'config_options'; sessionId: string; options: ConfigOptionView[] }
   | { type: 'session_title'; sessionId: string; title: string }
+  | { type: 'available_commands'; sessionId: string; commands: AvailableCommand[] }
   | { type: 'usage'; sessionId: string; used?: number; size?: number; cost?: number; currency?: string }
   | { type: 'turn_end'; sessionId: string; stopReason?: string }
   | {
@@ -105,6 +112,27 @@ export type AgentEvent =
     }
   | { type: 'subagent_prompt'; sessionId: string; subagentId: string; text: string }
   | { type: 'subagent_chunk'; sessionId: string; subagentId: string; text: string; thought?: boolean }
+  | { type: 'subagent_tool'; sessionId: string; subagentId: string; toolCall: ToolCallInfo }
+  | {
+      type: 'subagent_tool_update'
+      sessionId: string
+      subagentId: string
+      toolCallId: string
+      patch: Partial<ToolCallInfo>
+    }
+  | { type: 'subagent_usage'; sessionId: string; subagentId: string; used?: number; size?: number; cost?: number; currency?: string }
+  | {
+      type: 'subagent_result'
+      sessionId: string
+      subagentId: string
+      text?: string
+      state?: string
+      role?: string
+      used?: number
+      turns?: number
+      toolUses?: number
+      durationMs?: number
+    }
   | { type: 'error'; sessionId?: string; message: string }
 
 export interface CreateSessionOptions {
@@ -118,6 +146,7 @@ export interface CreateSessionResult {
   sessionId: string
   configOptions: ConfigOptionView[]
   modes?: ModesView | null
+  availableCommands?: AvailableCommand[]
 }
 
 export interface AutostartPayload {
