@@ -1,6 +1,6 @@
 import iconUrl from '../assets/icon.png'
 import { effectiveGridCols, useApp } from '../store'
-import { IconRotate, IconSearch } from './Icons'
+import { IconLogin, IconRotate, IconSearch, IconUpdate } from './Icons'
 
 function SunGlyph(): React.JSX.Element {
   return (
@@ -73,6 +73,8 @@ export function TopBar(): React.JSX.Element {
   const sidebarCollapsed = useApp((s) => s.sidebarCollapsed)
   const terminalOpen = useApp((s) => s.terminalOpen)
   const gridCols = useApp((s) => s.gridCols)
+  const updating = useApp((s) => s.updating)
+  const isQa = useApp((s) => s.isQa)
   const openCount = useApp((s) => s.order.length)
   const busyCount = useApp((s) => Object.values(s.sessions).filter((x) => x.busy).length)
   const effCols = effectiveGridCols(openCount, gridCols)
@@ -94,6 +96,11 @@ export function TopBar(): React.JSX.Element {
       </button>
       <img className="topbar-logo" src={iconUrl} alt="" draggable={false} />
       <span className="topbar-name">agent-desk</span>
+      {isQa ? (
+        <span className="topbar-qa" title="QA test instance — isolated from the live app">
+          QA
+        </span>
+      ) : null}
       {agent || session ? <span className="topbar-sep" /> : null}
       <div className="topbar-crumb">
         {agent ? <span className="crumb-agent">{agent.label}</span> : null}
@@ -116,6 +123,23 @@ export function TopBar(): React.JSX.Element {
         </span>
       ) : null}
       <div className="topbar-actions">
+        <button
+          className="top-btn top-btn-wide"
+          title="Rebuild the app from source and apply updates now"
+          disabled={updating}
+          onClick={() => void useApp.getState().updateApp()}
+        >
+          <IconUpdate size={14} className={updating ? 'spin' : undefined} />
+          <span className="top-btn-label">{updating ? 'Updating…' : 'Update'}</span>
+        </button>
+        <button
+          className="top-btn top-btn-wide"
+          title={`Sign in to ${agent?.label ?? backend}`}
+          onClick={() => useApp.getState().openLogin()}
+        >
+          <IconLogin size={14} />
+          <span className="top-btn-label">Login</span>
+        </button>
         <button
           className="top-btn top-btn-wide"
           title={`Grid layout: ${effCols}×${effRows}${gridCols === 0 ? ' (auto)' : ''} — click to change columns`}

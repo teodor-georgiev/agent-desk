@@ -63,6 +63,23 @@ export interface PlanEntry {
   status?: string
 }
 
+export interface WebSearchSource {
+  title: string
+  url: string
+  domain: string
+  snippet: string
+  excerpt?: string
+}
+
+export interface WebSearchResult {
+  queries: string[]
+  sources: WebSearchSource[]
+  tookMs: number
+  cached?: boolean
+  context?: string
+  error?: string
+}
+
 export interface PermissionOption {
   optionId: string
   name: string
@@ -78,7 +95,7 @@ export interface SessionSummary {
 }
 
 export type AgentEvent =
-  | { type: 'session_started'; sessionId: string; backend: BackendId; cwd: string }
+  | { type: 'session_started'; sessionId: string; backend: BackendId; cwd: string; replaces?: string }
   | { type: 'user_message'; sessionId: string; text: string }
   | { type: 'message_chunk'; sessionId: string; text: string }
   | { type: 'thought_chunk'; sessionId: string; text: string }
@@ -140,6 +157,8 @@ export interface CreateSessionOptions {
   model?: string
   effort?: string
   mode?: string
+  /** Optimistic renderer placeholder id that this session replaces. */
+  clientTempId?: string
 }
 
 export interface CreateSessionResult {
@@ -189,12 +208,28 @@ export interface TermExitEvent {
   exitCode?: number
 }
 
+export type UpdateChanged = 'none' | 'renderer' | 'main' | 'preload' | 'main+preload'
+
+export interface UpdateResult {
+  ok: boolean
+  changed: UpdateChanged
+  error?: string
+}
+
+export interface LoginTermInfo {
+  id: string
+  label: string
+}
+
 export interface AgentApi {
   getBackends(): Promise<BackendInfo[]>
   pickFolder(): Promise<string | null>
   pickImages(): Promise<AttachmentImage[]>
   createSession(backend: BackendId, opts: CreateSessionOptions): Promise<CreateSessionResult>
+  prewarm(backend: BackendId, cwd?: string): Promise<boolean>
   prompt(sessionId: string, text: string, images?: AttachmentImage[]): Promise<void>
+  webSearch(text: string): Promise<WebSearchResult>
+  openExternal(url: string): Promise<boolean>
   cancel(sessionId: string): Promise<void>
   respondPermission(sessionId: string, requestId: string, optionId: string | null): Promise<void>
   setMode(sessionId: string, modeId: string): Promise<void>
@@ -215,9 +250,12 @@ export interface AgentApi {
   projectCloneRepo(dir: string | undefined, url: string): Promise<CloneRepoResult>
   toggleFullscreen(): Promise<boolean>
   isFullscreen(): Promise<boolean>
+  isQa(): Promise<boolean>
+  updateApp(): Promise<UpdateResult>
   onFullscreen(cb: (fullscreen: boolean) => void): () => void
   setTheme(theme: Theme): Promise<void>
   termCreate(cwd?: string, cols?: number, rows?: number): Promise<string>
+  termCreateLogin(backend: BackendId, cwd?: string, cols?: number, rows?: number): Promise<LoginTermInfo>
   termInput(id: string, data: string): Promise<void>
   termResize(id: string, cols: number, rows: number): Promise<void>
   termDispose(id: string): Promise<void>

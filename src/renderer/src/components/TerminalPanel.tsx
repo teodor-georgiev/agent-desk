@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { useApp } from '../store'
-import type { Theme } from '../../../shared/types'
+import type { BackendId, Theme } from '../../../shared/types'
 import { IconClose, IconRotate } from './Icons'
 
 function xtermTheme(theme: Theme): {
@@ -82,15 +82,27 @@ function xtermTheme(theme: Theme): {
 export function TerminalPanel(): React.JSX.Element {
   const cwd = useApp((s) => s.cwd)
   const theme = useApp((s) => s.theme)
+  const terminalLogin = useApp((s) => s.terminalLogin)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
+  const loginRef = useRef<BackendId | null>(null)
   const [gen, setGen] = useState(0)
   const [exited, setExited] = useState(false)
+  const [loginLabel, setLoginLabel] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!terminalLogin) return
+    loginRef.current = terminalLogin.backend
+    setGen((g) => g + 1)
+    useApp.getState().clearTerminalLogin()
+  }, [terminalLogin])
 
   useEffect(() => {
     const host = hostRef.current
-    if (!host) return
+    if (!host || terminalLogin) return
     setExited(false)
+    const loginBackend = loginRef.current
+    let loginActive = loginBackend !== null
     const term = new Terminal({
       fontSize: 12,
       lineHeight: 1.25,
@@ -124,6 +136,11 @@ export function TerminalPanel(): React.JSX.Element {
         termId = null
         setExited(true)
         term.write('\r\n\x1b[90m[process exited]\x1b[0m\r\n')
+        if (loginActive) {
+          loginActive = false
+          loginRef.current = null
+          if (ev.exitCode === 0) useApp.getState().setToast('Login complete')
+        }
       }
     })
     const dataSub = term.onData((d) => {
@@ -138,16 +155,21 @@ export function TerminalPanel(): React.JSX.Element {
       fitAndResize()
       void (async () => {
         try {
-          const id = await window.agentApi.termCreate(
-            useApp.getState().cwd || undefined,
-            Math.max(20, term.cols),
-            Math.max(4, term.rows)
-          )
+          const cols = Math.max(20, term.cols)
+          const rows = Math.max(4, term.rows)
+          const created = loginBackend
+            ? await window.agentApi
+                .termCreateLogin(loginBackend, useApp.getState().cwd || undefined, cols, rows)
+                .then((info) => ({ id: info.id, label: info.label as string | null }))
+            : await window.agentApi
+                .termCreate(useApp.getState().cwd || undefined, cols, rows)
+                .then((id) => ({ id, label: null as string | null }))
           if (disposed) {
-            void window.agentApi.termDispose(id).catch(() => {})
+            void window.agentApi.termDispose(created.id).catch(() => {})
             return
           }
-          termId = id
+          termId = created.id
+          setLoginLabel(created.label)
           fitAndResize()
           term.focus()
         } catch (e) {
@@ -177,11 +199,19 @@ export function TerminalPanel(): React.JSX.Element {
   return (
     <div className="terminal-panel">
       <div className="term-head">
-        <span className="term-title">Terminal</span>
+        <span className="term-title">{loginLabel ? `Login · ${loginLabel}` : 'Terminal'}</span>
         <span className="term-cwd" title={cwd}>
           {exited ? 'process exited' : cwd || 'home'}
         </span>
-        <button className="pane-close" title="New terminal" onClick={() => setGen((g) => g + 1)}>
+        <button
+          className="pane-close"
+          title="New terminal"
+          onClick={() => {
+            loginRef.current = null
+            setLoginLabel(null)
+            setGen((g) => g + 1)
+          }}
+        >
           <IconRotate size={14} />
         </button>
         <button

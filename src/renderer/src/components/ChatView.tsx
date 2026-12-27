@@ -1,44 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useApp, type Item, type SessionState } from '../store'
 import { Markdown } from './Markdown'
-import { ToolCallCard } from './ToolCallCard'
 import { PermissionPrompt } from './PermissionPrompt'
 import { Composer } from './Composer'
 import { QueuePanel } from './QueuePanel'
 import { SubagentPanel } from './SubagentPanel'
 import { SubagentView } from './SubagentView'
-import { IconBrain, IconCheck, IconClose, IconCopy, IconFolderOpen, IconPlus, IconRotate } from './Icons'
+import { GroupedTranscript } from './ProgressTimeline'
+import { IconCheck, IconClose, IconCopy, IconFolderOpen, IconPlus, IconRotate } from './Icons'
 
 const PANE_MIME = 'application/x-agent-pane'
-
-function ThoughtBlock({
-  text,
-  streaming,
-  durationMs
-}: {
-  text: string
-  streaming: boolean
-  durationMs?: number
-}): React.JSX.Element {
-  const [open, setOpen] = useState(false)
-  const label = streaming
-    ? 'Thinking…'
-    : durationMs
-      ? `Thought for ${Math.max(1, Math.round(durationMs / 1000))}s`
-      : 'Thought'
-  return (
-    <div className="thought">
-      <button className="row-btn" onClick={() => setOpen((v) => !v)}>
-        <span className="row-ico">
-          <IconBrain size={14} />
-        </span>
-        <span className="row-label">{label}</span>
-        <span className="chev">{open ? '▾' : '▸'}</span>
-      </button>
-      {open ? <div className="thought-text">{text}</div> : null}
-    </div>
-  )
-}
 
 function planCounts(entries: { status?: string }[]): { done: number; total: number; pct: number } {
   const total = entries.length
@@ -48,97 +19,64 @@ function planCounts(entries: { status?: string }[]): { done: number; total: numb
 
 function PlanCard({ entries }: { entries: { content: string; status?: string }[] }): React.JSX.Element {
   const { done, total, pct } = planCounts(entries)
+  const active = entries.find((e) => e.status === 'in_progress')
+  const [open, setOpen] = useState(true)
+  const [hidden, setHidden] = useState(false)
+  const sig = entries.map((e) => `${e.status ?? 'pending'}:${e.content}`).join('|')
+
+  // A changed plan becomes visible again even if the previous one was hidden.
+  useEffect(() => {
+    setHidden(false)
+  }, [sig])
+
+  if (hidden) return <></>
+
   return (
     <div className="plan-card">
       <div className="plan-head">
-        <span className="plan-title">Todos</span>
-        <span className="plan-count">
-          {done}/{total} · {pct}%
-        </span>
-      </div>
-      <div className="plan-bar">
-        <div className="plan-bar-fill" style={{ width: `${pct}%` }} />
-      </div>
-      {entries.map((e, i) => {
-        const st = e.status ?? 'pending'
-        return (
-          <div key={i} className={`plan-row st-${st}`}>
-            <span className="plan-box">
-              {st === 'completed' ? (
-                <IconCheck size={13} />
-              ) : st === 'in_progress' ? (
-                <IconRotate size={12} className="spin" />
-              ) : (
-                <span className="plan-empty-box" />
-              )}
-            </span>
-            <span className="plan-text">{e.content}</span>
-            {st === 'in_progress' ? <span className="plan-tag">(in progress)</span> : null}
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
-function StepsPanel({ session, onDismiss }: { session: SessionState; onDismiss: () => void }): React.JSX.Element {
-  const entries = session.plan ?? []
-  const [collapsed, setCollapsed] = useState(false)
-  const { done, total, pct } = planCounts(entries)
-  const active = entries.find((e) => e.status === 'in_progress')
-  return (
-    <div className="steps-panel">
-      <div className="steps-head">
         <button
-          className="steps-toggle"
-          title={collapsed ? 'Show todos' : 'Hide todos'}
-          onClick={() => setCollapsed((v) => !v)}
+          className="plan-toggle"
+          onClick={() => setOpen((v) => !v)}
+          title={open ? 'Collapse steps' : 'Show steps'}
         >
-          <span className="steps-chev">{collapsed ? '▸' : '▾'}</span>
-          <span className="steps-title">Todos</span>
-          <span className="steps-count">
+          <span className="plan-chev">{open ? '▾' : '▸'}</span>
+          <span className="plan-title">Plan</span>
+          <span className="plan-count">
             {done}/{total}
           </span>
+          {!open && active ? <span className="plan-current">{active.content}</span> : null}
+          {!open && !active && total > 0 && done === total ? (
+            <span className="plan-current plan-done">All steps done</span>
+          ) : null}
         </button>
-        {active ? (
-          <span className="steps-current" title={active.content}>
-            {active.content}
-          </span>
-        ) : (
-          <span className="steps-current steps-current-idle">
-            {total > 0 && done === total ? 'All steps done' : `${total} items`}
-          </span>
-        )}
-        <span className="steps-pct">{pct}%</span>
-        <button className="steps-dismiss" title="Clear todos" onClick={onDismiss}>
-          <IconClose size={13} />
+        <span className="plan-progress" title={`${pct}%`}>
+          <span className="plan-progress-fill" style={{ width: `${pct}%` }} />
+        </span>
+        <span className="plan-pct">{pct}%</span>
+        <button className="plan-hide" title="Hide plan" onClick={() => setHidden(true)}>
+          <IconClose size={12} />
         </button>
       </div>
-      <div className="steps-bar">
-        <div className="steps-bar-fill" style={{ width: `${pct}%` }} />
-      </div>
-      {collapsed ? null : (
-        <div className="steps-list">
-          {entries.map((e, i) => {
+      {open
+        ? entries.map((e, i) => {
             const st = e.status ?? 'pending'
             return (
-              <div key={i} className={`steps-row st-${st}`}>
-                <span className="steps-box">
+              <div key={i} className={`plan-row st-${st}`}>
+                <span className="plan-box">
                   {st === 'completed' ? (
-                    <IconCheck size={13} />
+                    <IconCheck size={12} />
                   ) : st === 'in_progress' ? (
-                    <IconRotate size={12} className="spin" />
+                    <IconRotate size={11} className="spin" />
                   ) : (
-                    <span className="steps-empty-box" />
+                    <span className="plan-empty-box" />
                   )}
                 </span>
-                <span className="steps-text">{e.content}</span>
-                {st === 'in_progress' ? <span className="steps-tag">(in progress)</span> : null}
+                <span className="plan-text">{e.content}</span>
+                {st === 'in_progress' ? <span className="plan-tag">(in progress)</span> : null}
               </div>
             )
-          })}
-        </div>
-      )}
+          })
+        : null}
     </div>
   )
 }
@@ -166,10 +104,6 @@ const ItemView = memo(function ItemView({ item }: { item: Item }): React.JSX.Ele
           <Markdown text={item.text} />
         </div>
       )
-    case 'thought':
-      return <ThoughtBlock text={item.text} streaming={item.streaming} durationMs={item.durationMs} />
-    case 'tool':
-      return <ToolCallCard toolCall={item.toolCall} />
     case 'plan':
       return <PlanCard entries={item.entries} />
     case 'error':
@@ -187,7 +121,6 @@ const TRANSCRIPT_PAGE = 60
 
 function Welcome(): React.JSX.Element {
   const cwd = useApp((s) => s.cwd)
-  const creating = useApp((s) => s.creating)
   return (
     <div className="welcome">
       <div className="welcome-logo">AGENT·DESK</div>
@@ -199,10 +132,10 @@ function Welcome(): React.JSX.Element {
         </button>
         <button
           className="welcome-btn primary"
-          disabled={creating}
+          title="New session (Ctrl+N)"
           onClick={() => void useApp.getState().newSession()}
         >
-          <IconPlus size={14} /> {creating ? 'Starting…' : 'New session'}
+          <IconPlus size={14} /> New session
         </button>
       </div>
     </div>
@@ -354,10 +287,16 @@ export function ChatView({
   }
 
   const lastItem = session.items[session.items.length - 1]
-  const showWorking = session.busy && (!lastItem || (lastItem.kind !== 'assistant' && lastItem.kind !== 'thought'))
+  const tailActive =
+    !!lastItem &&
+    ((lastItem.kind === 'thought' && lastItem.streaming) ||
+      (lastItem.kind === 'tool' &&
+        (lastItem.toolCall.status === 'in_progress' || lastItem.toolCall.status === 'pending')))
+  const showWorking =
+    session.busy && !tailActive && (!lastItem || (lastItem.kind !== 'assistant' && lastItem.kind !== 'thought'))
   const subs = session.subagents ?? []
   const activeSub = subView ? subs.find((x) => x.id === subView) : undefined
-  const renderItem = (it: Item): React.JSX.Element => <ItemView key={it.id} item={it} />
+  const renderOther = (it: Item): React.JSX.Element => <ItemView item={it} />
 
   return (
     <main
@@ -420,13 +359,10 @@ export function ChatView({
         </div>
       ) : null}
       {activeSub ? (
-        <SubagentView sub={activeSub} renderItem={renderItem} />
+        <SubagentView sub={activeSub} renderOther={renderOther} baseDir={session.cwd} />
       ) : (
         <>
           <SubagentPanel session={session} onOpen={(id) => setSubView(id)} />
-          {session.plan && session.plan.length > 0 ? (
-            <StepsPanel session={session} onDismiss={() => useApp.getState().clearPlan(session.id)} />
-          ) : null}
           <div
             className="transcript"
             ref={scrollRef}
@@ -436,14 +372,23 @@ export function ChatView({
               if (el.scrollTop < 40 && start > 0) loadEarlier()
             }}
           >
+            {session.starting && session.items.length === 0 ? (
+              <div className="working">
+                <IconRotate size={12} className="spin" /> Starting session…
+              </div>
+            ) : null}
             {session.loading && session.items.length === 0 ? <div className="working">Loading session…</div> : null}
             {start > 0 ? (
               <button className="transcript-earlier" onClick={loadEarlier}>
                 ↑ Show earlier ({start} hidden)
               </button>
             ) : null}
-            {session.items.slice(start).map(renderItem)}
-            {showWorking ? <div className="working">Working…</div> : null}
+            <GroupedTranscript
+              items={session.items.slice(start)}
+              baseDir={session.cwd}
+              working={showWorking}
+              renderOther={renderOther}
+            />
           </div>
           <div className="bottom">
             {session.pendingPermissions.map((p) => (

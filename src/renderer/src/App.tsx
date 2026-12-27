@@ -70,6 +70,17 @@ export default function App(): React.JSX.Element {
   const rows = Math.max(1, Math.ceil(n / cols))
   const colWeights = fitWeights(colW, cols)
   const rowWeights = fitWeights(rowW, rows)
+  const layoutKey = `${cols}x${rows}:${panes.join(',')}`
+  const prevLayoutRef = useRef<string | null>(null)
+
+  // Equal pane sizes by default: whenever the pane layout changes (chat opened,
+  // closed, reordered, grid mode switched, restored at launch), reset weights.
+  useEffect(() => {
+    if (prevLayoutRef.current === layoutKey) return
+    prevLayoutRef.current = layoutKey
+    setColW(Array.from({ length: cols }, () => 1))
+    setRowW(Array.from({ length: rows }, () => 1))
+  }, [layoutKey, cols, rows])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -83,6 +94,11 @@ export default function App(): React.JSX.Element {
         e.preventDefault()
         e.stopPropagation()
         useApp.getState().toggleSidebar()
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault()
+        e.stopPropagation()
+        void useApp.getState().newSession()
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === '`' || e.code === 'Backquote')) {
         e.preventDefault()

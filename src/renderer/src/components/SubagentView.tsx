@@ -1,4 +1,5 @@
 import type { Item, SubagentState } from '../store'
+import { GroupedTranscript } from './ProgressTimeline'
 
 function fmtTokens(n: number | undefined): string {
   if (n == null) return ''
@@ -7,14 +8,22 @@ function fmtTokens(n: number | undefined): string {
 
 export function SubagentView({
   sub,
-  renderItem
+  renderOther,
+  baseDir
 }: {
   sub: SubagentState
-  renderItem: (item: Item) => React.JSX.Element
+  renderOther: (item: Item) => React.JSX.Element
+  baseDir?: string
 }): React.JSX.Element {
   const st = sub.state || (sub.stopReason ? 'idle' : 'running')
   const u = sub.usage
   const items = sub.items ?? []
+  const last = items[items.length - 1]
+  const tailActive =
+    !!last &&
+    ((last.kind === 'thought' && last.streaming) ||
+      (last.kind === 'tool' &&
+        (last.toolCall.status === 'in_progress' || last.toolCall.status === 'pending')))
   const hasUsage = !!u && (u.used != null || u.size != null || u.cost != null)
   return (
     <div className="subagent-view">
@@ -80,9 +89,13 @@ export function SubagentView({
             {st === 'running' ? 'Waiting for this agent’s output…' : 'No transcript captured for this agent.'}
           </div>
         ) : (
-          items.map((it) => renderItem(it))
+          <GroupedTranscript
+            items={items}
+            baseDir={baseDir}
+            working={st === 'running' && !tailActive}
+            renderOther={renderOther}
+          />
         )}
-        {st === 'running' ? <div className="working">Working…</div> : null}
       </div>
     </div>
   )

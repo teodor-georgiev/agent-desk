@@ -26,6 +26,8 @@ interface LiveSession {
   modes: ModesView | null
   availableCommands: AvailableCommand[]
   title?: string
+  /** Session creation defaults (model/effort/mode) still being applied. */
+  setup?: Promise<void>
 }
 
 export interface SessionManagerOptions {
@@ -34,10 +36,26 @@ export interface SessionManagerOptions {
   log?: (line: string) => void
 }
 
+interface DiskCacheEntry {
+  mtimeMs: number
+  size: number
+  metaMtimeMs: number
+  title?: string
+  cwd?: string
+}
+
+function normalizeCwd(cwd: string): string {
+  const resolved = path.resolve(cwd || os.homedir())
+  const root = path.parse(resolved).root
+  const trimmed = resolved === root ? resolved : resolved.replace(/[\\/]+$/, '')
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
+}
+
 export class SessionManager {
   private sessions = new Map<string, LiveSession>()
-  private acpPool = new Map<BackendId, Promise<AcpSession>>()
+  private acpPool = new Map<string, Promise<AcpSession>>()
   private ccWatchers = new Map<string, CommandCodeDiskWatcher>()
+  private diskCache = new Map<string, DiskCacheEntry>()
   private broadcast: (ev: AgentEvent) => void
   private log: (line: string) => void
   private appRoot: string
@@ -61,16 +79,19 @@ export class SessionManager {
   }
 
   private getSharedAcp(backend: BackendId, cwd: string): Promise<AcpSession> {
-    const cached = this.acpPool.get(backend)
+    // The ACP CLI holds a per-process cwd lease (one cwd per process), so the
+    // process pool is keyed by backend + working folder.
+    const key = `${backend}\0${normalizeCwd(cwd)}`
+    const cached = this.acpPool.get(key)
     if (cached) {
       return cached.then(
         (acp) => {
           if (acp.isAlive()) return acp
-          if (this.acpPool.get(backend) === cached) this.acpPool.delete(backend)
+          if (this.acpPool.get(key) === cached) this.acpPool.delete(key)
           return this.getSharedAcp(backend, cwd)
         },
         () => {
-          if (this.acpPool.get(backend) === cached) this.acpPool.delete(backend)
+          if (this.acpPool.get(key) === cached) this.acpPool.delete(key)
           return this.getSharedAcp(backend, cwd)
         }
       )
@@ -84,9 +105,12 @@ export class SessionManager {
     })
     let promise: Promise<AcpSession>
     promise = acp.start().then(
-      () => acp,
+      () => {
+        this.log(`[acp] ${backend} ready (cwd ${cwd})`)
+        return acp
+      },
       (err) => {
-        if (this.acpPool.get(backend) === promise) this.acpPool.delete(backend)
+        if (this.acpPool.get(key) === promise) this.acpPool.delete(key)
         try {
           acp.dispose()
         } catch {
@@ -95,15 +119,16 @@ export class SessionManager {
         throw err
       }
     )
-    this.acpPool.set(backend, promise)
+    this.acpPool.set(key, promise)
     return promise
   }
 
-  prewarm(backend: BackendId = 'commandcode'): void {
+  prewarm(backend: BackendId = 'commandcode', cwd?: string): void {
     try {
       const def = getBackendDefs().find((d) => d.id === backend)
       if (!def || !def.detect(this.appRoot).available) return
-      this.getSharedAcp(backend, os.homedir()).catch((e) =>
+      const dir = cwd && cwd.trim() ? cwd : os.homedir()
+      this.getSharedAcp(backend, dir).catch((e) =>
         this.log(`[prewarm] ${backend} failed: ${String((e as Error)?.message ?? e)}`)
       )
     } catch (e) {
@@ -148,15 +173,42 @@ export class SessionManager {
     if (live.modes) live.modes = { ...live.modes, current: modeId }
   }
 
+  private async applySessionDefaults(live: LiveSession, opts: CreateSessionOptions): Promise<void> {
+    const available = live.modes?.available ?? []
+    const requestedMode =
+      opts.mode && (available.length === 0 || available.some((m) => m.id === opts.mode)) ? opts.mode : undefined
+    const targetMode = requestedMode || (available.some((m) => m.id === 'bypass') ? 'bypass' : undefined)
+    const configWork = (async () => {
+      if (opts.model) {
+        try {
+          await this.applyConfigOption(live, 'model', opts.model)
+        } catch (e) {
+          this.log(`[createSession] model apply failed: ${String((e as Error)?.message ?? e)}`)
+        }
+      }
+      if (opts.effort) {
+        try {
+          await this.applyConfigOption(live, 'effort', opts.effort)
+        } catch (e) {
+          this.log(`[createSession] effort apply failed: ${String((e as Error)?.message ?? e)}`)
+        }
+      }
+    })()
+    const modeWork = targetMode
+      ? this.applyMode(live, targetMode).catch((e) =>
+          this.log(`[createSession] mode apply failed: ${String((e as Error)?.message ?? e)}`)
+        )
+      : Promise.resolve()
+    await Promise.all([configWork, modeWork])
+  }
+
   async createSession(backend: BackendId, opts: CreateSessionOptions): Promise<CreateSessionResult> {
     const cwd = opts.cwd || os.homedir()
+    const started = Date.now()
     const acp = await this.getSharedAcp(backend, cwd)
-    let res: any
-    try {
-      res = await acp.newSession(cwd)
-    } catch (e) {
-      throw e
-    }
+    const tAcp = Date.now()
+    const res: any = await acp.newSession(cwd)
+    const tNew = Date.now()
     const sessionId = String(res.sessionId)
     const live: LiveSession = {
       id: sessionId,
@@ -168,34 +220,14 @@ export class SessionManager {
       availableCommands: mapAvailableCommands(res.availableCommands)
     }
     this.sessions.set(sessionId, live)
-    this.broadcast({ type: 'session_started', sessionId, backend, cwd })
+    this.broadcast({ type: 'session_started', sessionId, backend, cwd, replaces: opts.clientTempId })
 
-    if (opts.model) {
-      try {
-        await this.applyConfigOption(live, 'model', opts.model)
-      } catch (e) {
-        this.log(`[createSession] model apply failed: ${String((e as Error)?.message ?? e)}`)
-      }
-    }
-    if (opts.effort) {
-      try {
-        await this.applyConfigOption(live, 'effort', opts.effort)
-      } catch (e) {
-        this.log(`[createSession] effort apply failed: ${String((e as Error)?.message ?? e)}`)
-      }
-    }
-    const available = live.modes?.available ?? []
-    const requestedMode =
-      opts.mode && (available.length === 0 || available.some((m) => m.id === opts.mode)) ? opts.mode : undefined
-    const targetMode =
-      requestedMode || (available.some((m) => m.id === 'bypass') ? 'bypass' : undefined)
-    if (targetMode) {
-      try {
-        await this.applyMode(live, targetMode)
-      } catch (e) {
-        this.log(`[createSession] mode apply failed: ${String((e as Error)?.message ?? e)}`)
-      }
-    }
+    const setup = this.applySessionDefaults(live, opts)
+    live.setup = setup
+    await setup
+    this.log(
+      `[createSession] ${backend} ready in ${Date.now() - started}ms (acp ${tAcp - started}ms, session/new ${tNew - tAcp}ms, defaults ${Date.now() - tNew}ms)`
+    )
     return { sessionId, configOptions: live.configOptions, modes: live.modes, availableCommands: live.availableCommands }
   }
 
@@ -265,6 +297,7 @@ export class SessionManager {
 
   async prompt(sessionId: string, text: string, images?: AttachmentImage[]): Promise<void> {
     const live = this.requireSession(sessionId)
+    if (live.setup) await live.setup.catch(() => {})
     if (live.backend === 'commandcode') this.ensureCcWatcher(live)
     try {
       const res = await live.acp.prompt(sessionId, text, images)
@@ -301,12 +334,14 @@ export class SessionManager {
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
     const live = this.requireSession(sessionId)
+    if (live.setup) await live.setup.catch(() => {})
     await this.applyMode(live, modeId)
     this.broadcast({ type: 'mode_changed', sessionId, modeId })
   }
 
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOptionView[]> {
     const live = this.requireSession(sessionId)
+    if (live.setup) await live.setup.catch(() => {})
     const updated = await this.applyConfigOption(live, configId, value)
     this.broadcast({ type: 'config_options', sessionId, options: updated })
     return updated
@@ -321,11 +356,36 @@ export class SessionManager {
     }
   }
 
+  resetBackend(backend: BackendId): void {
+    for (const live of this.sessions.values()) {
+      if (live.backend === backend) return
+    }
+    const prefix = `${backend}\0`
+    let dropped = 0
+    for (const key of [...this.acpPool.keys()]) {
+      if (!key.startsWith(prefix)) continue
+      const pending = this.acpPool.get(key)
+      this.acpPool.delete(key)
+      dropped++
+      pending?.then(
+        (acp) => {
+          try {
+            acp.dispose()
+          } catch {
+            /* ignore */
+          }
+        },
+        () => {}
+      )
+    }
+    if (dropped > 0) this.log(`[acp] ${backend} pool reset (${dropped} entries)`)
+  }
+
   async listSessions(backend: BackendId): Promise<SessionSummary[]> {
     if (backend === 'commandcode') {
-      const disk = this.listCommandCodeSessionsFromDisk()
+      const disk = await this.listCommandCodeSessionsFromDisk()
       if (disk.length > 0) {
-        this.prewarm('commandcode')
+        this.prewarm('commandcode', os.homedir())
         return disk
       }
     }
@@ -344,53 +404,96 @@ export class SessionManager {
     return []
   }
 
-  private listCommandCodeSessionsFromDisk(): SessionSummary[] {
+  private async listCommandCodeSessionsFromDisk(): Promise<SessionSummary[]> {
+    const fsp = fs.promises
     const base = path.join(os.homedir(), '.commandcode', 'projects')
-    if (!fs.existsSync(base)) return []
-    const out: SessionSummary[] = []
+    let dirs: fs.Dirent[]
     try {
-      for (const dir of fs.readdirSync(base, { withFileTypes: true })) {
-        if (!dir.isDirectory()) continue
-        const dirPath = path.join(base, dir.name)
-        let files: string[] = []
-        try {
-          files = fs.readdirSync(dirPath)
-        } catch {
-          continue
-        }
-        for (const f of files) {
-          if (!f.endsWith('.jsonl') || f.endsWith('.checkpoints.jsonl')) continue
-          const id = f.slice(0, -'.jsonl'.length)
-          const full = path.join(dirPath, f)
-          let title: string | undefined
-          let cwd: string | undefined
-          let updatedAt: string | undefined
+      dirs = await fsp.readdir(base, { withFileTypes: true })
+    } catch {
+      return []
+    }
+    const seen = new Set<string>()
+    const out: SessionSummary[] = []
+    const jobs: Promise<void>[] = []
+    for (const dir of dirs) {
+      if (!dir.isDirectory()) continue
+      const dirPath = path.join(base, dir.name)
+      jobs.push(
+        (async () => {
+          let files: string[]
           try {
-            updatedAt = fs.statSync(full).mtime.toISOString()
-            const metaPath = path.join(dirPath, `${id}.meta.json`)
-            if (fs.existsSync(metaPath)) {
-              const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-              if (typeof meta?.title === 'string' && meta.title.trim()) title = meta.title
-            }
-            const fd = fs.openSync(full, 'r')
-            const buf = Buffer.alloc(2048)
-            const n = fs.readSync(fd, buf, 0, 2048, 0)
-            fs.closeSync(fd)
-            const firstLine = buf.toString('utf8', 0, n).split('\n')[0]
+            files = await fsp.readdir(dirPath)
+          } catch {
+            return
+          }
+          for (const f of files) {
+            if (!f.endsWith('.jsonl') || f.endsWith('.checkpoints.jsonl')) continue
+            const id = f.slice(0, -'.jsonl'.length)
+            const full = path.join(dirPath, f)
+            seen.add(full)
             try {
-              const j = JSON.parse(firstLine)
-              if (typeof j?.cwd === 'string') cwd = j.cwd
+              const st = await fsp.stat(full)
+              const metaPath = path.join(dirPath, `${id}.meta.json`)
+              let metaMtimeMs = 0
+              try {
+                metaMtimeMs = (await fsp.stat(metaPath)).mtimeMs
+              } catch {
+                /* no meta */
+              }
+              const cached = this.diskCache.get(full)
+              const sameJsonl = !!cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size
+              const sameMeta = !!cached && cached.metaMtimeMs === metaMtimeMs
+              if (cached && sameJsonl && sameMeta) {
+                out.push({ id, backend: 'commandcode', title: cached.title, cwd: cached.cwd, updatedAt: st.mtime.toISOString() })
+                continue
+              }
+              let title = cached?.title
+              let cwd = cached?.cwd
+              if (!sameMeta) {
+                title = undefined
+                if (metaMtimeMs > 0) {
+                  try {
+                    const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8'))
+                    if (typeof meta?.title === 'string' && meta.title.trim()) title = meta.title
+                  } catch {
+                    /* ignore */
+                  }
+                }
+              }
+              if (!sameJsonl) {
+                cwd = undefined
+                try {
+                  const fh = await fsp.open(full, 'r')
+                  try {
+                    const buf = Buffer.alloc(2048)
+                    const { bytesRead } = await fh.read(buf, 0, 2048, 0)
+                    const firstLine = buf.toString('utf8', 0, bytesRead).split('\n')[0]
+                    try {
+                      const j = JSON.parse(firstLine)
+                      if (typeof j?.cwd === 'string') cwd = j.cwd
+                    } catch {
+                      /* ignore */
+                    }
+                  } finally {
+                    await fh.close()
+                  }
+                } catch {
+                  /* ignore */
+                }
+              }
+              this.diskCache.set(full, { mtimeMs: st.mtimeMs, size: st.size, metaMtimeMs, title, cwd })
+              out.push({ id, backend: 'commandcode', title, cwd, updatedAt: st.mtime.toISOString() })
             } catch {
               /* ignore */
             }
-          } catch {
-            /* ignore */
           }
-          out.push({ id, backend: 'commandcode', title, cwd, updatedAt })
-        }
-      }
-    } catch {
-      /* ignore */
+        })()
+      )
+    }
+    await Promise.all(jobs)
+    if (this.diskCache.size > seen.size + 64) {
+      for (const k of [...this.diskCache.keys()]) if (!seen.has(k)) this.diskCache.delete(k)
     }
     return out
   }

@@ -50,7 +50,7 @@ function parseResultText(raw: string): Omit<CcSubagentResult, 'subagentId' | 'st
     break
   }
   const body = lines.slice(idx).join('\n').trim()
-  return { text: body || undefined, state: undefined, role, used, turns, toolUses, durationMs }
+  return { text: body || undefined, role, used, turns, toolUses, durationMs }
 }
 
 export class CommandCodeDiskWatcher {

@@ -342,6 +342,22 @@ export function IconRotate({ size = 16, className, style }: IconProps): React.JS
   )
 }
 
+export function IconUpdate({ size = 16, className, style }: IconProps): React.JSX.Element {
+  return (
+    <svg width={size} height={size} className={className} style={style} aria-hidden="true" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M20.25 12A8.25 8.25 0 1 1 17.83 6.17" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"></path><path d="M20.25 2.75V6.5H16.25" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"></path>
+    </svg>
+  )
+}
+
+export function IconLogin({ size = 16, className, style }: IconProps): React.JSX.Element {
+  return (
+    <svg width={size} height={size} className={className} style={style} aria-hidden="true" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M12 11.75C14.0711 11.75 15.75 10.0711 15.75 8C15.75 5.92893 14.0711 4.25 12 4.25C9.92893 4.25 8.25 5.92893 8.25 8C8.25 10.0711 9.92893 11.75 12 11.75Z" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"></path><path d="M4.75 20.25C4.75 16.75 8 13.75 12 13.75C16 13.75 19.25 16.75 19.25 20.25" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"></path>
+    </svg>
+  )
+}
+
 export function IconTerminal({ size = 16, className, style }: IconProps): React.JSX.Element {
   return (
     <svg width={size} height={size} className={className} style={style} aria-hidden="true" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">

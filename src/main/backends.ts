@@ -116,3 +116,41 @@ export function getBackendDefs(): BackendDef[] {
 export function detectBackends(appRoot: string): BackendInfo[] {
   return defs.map((d) => d.detect(appRoot))
 }
+
+function cmdExe(): string {
+  const cand = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
+  return fs.existsSync(cand) ? cand : 'cmd.exe'
+}
+
+export function resolveLoginSpec(backend: BackendId): { spec: SpawnSpec; label: string } | null {
+  if (backend === 'commandcode') {
+    const entry = commandCodeEntry()
+    if (!fs.existsSync(entry)) return null
+    return { spec: { command: nodeExe(), args: [entry, 'login'] }, label: 'cmdc login' }
+  }
+  if (backend === 'claude') {
+    const exe = path.join(npmRoot(), '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+    if (fs.existsSync(exe)) return { spec: { command: exe, args: ['auth', 'login'] }, label: 'claude auth login' }
+    const cmd = path.join(npmRoot(), 'claude.cmd')
+    if (fs.existsSync(cmd)) {
+      return { spec: { command: cmdExe(), args: ['/c', cmd, 'auth', 'login'] }, label: 'claude auth login' }
+    }
+    return null
+  }
+  if (backend === 'codex') {
+    const localAppData = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local')
+    const exe = path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')
+    if (fs.existsSync(exe)) return { spec: { command: exe, args: ['login'] }, label: 'codex login' }
+    const cmd = path.join(npmRoot(), 'codex.cmd')
+    if (fs.existsSync(cmd)) {
+      return { spec: { command: cmdExe(), args: ['/c', cmd, 'login'] }, label: 'codex login' }
+    }
+    return null
+  }
+  if (backend === 'opencode') {
+    const exe = findOpencodeCli()
+    if (!exe) return null
+    return { spec: { command: exe, args: ['auth', 'login'] }, label: 'opencode auth login' }
+  }
+  return null
+}

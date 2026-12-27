@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn, type IPty } from '@lydell/node-pty'
+import type { SpawnSpec } from './backends'
 
 function resolveShell(): { file: string; args: string[] } {
   if (process.platform === 'win32') {
@@ -34,8 +35,30 @@ export class TerminalManager {
   constructor(private send: (channel: string, payload: unknown) => void) {}
 
   create(cwd?: string, cols?: number, rows?: number): string {
-    const id = `term-${++this.seq}-${Date.now()}`
     const { file, args } = resolveShell()
+    return this.spawnTerm(file, args, cwd, cols, rows)
+  }
+
+  createWithSpec(
+    spec: SpawnSpec,
+    cwd?: string,
+    cols?: number,
+    rows?: number,
+    onExit?: (exitCode: number) => void
+  ): string {
+    return this.spawnTerm(spec.command, spec.args, cwd, cols, rows, spec.env, onExit)
+  }
+
+  private spawnTerm(
+    file: string,
+    args: string[],
+    cwd?: string,
+    cols?: number,
+    rows?: number,
+    extraEnv?: Record<string, string>,
+    onExit?: (exitCode: number) => void
+  ): string {
+    const id = `term-${++this.seq}-${Date.now()}`
     let startCwd = cwd && cwd.trim() ? cwd : os.homedir()
     try {
       if (!fs.statSync(startCwd).isDirectory()) startCwd = os.homedir()
@@ -49,6 +72,7 @@ export class TerminalManager {
     delete env.ELECTRON_RUN_AS_NODE
     env.TERM = 'xterm-256color'
     env.COLORTERM = 'truecolor'
+    if (extraEnv) Object.assign(env, extraEnv)
     const c = Math.max(2, Math.floor(cols || 100))
     const r = Math.max(2, Math.floor(rows || 30))
     const pty = spawn(file, args, { name: 'xterm-256color', cols: c, rows: r, cwd: startCwd, env })
@@ -57,6 +81,7 @@ export class TerminalManager {
     pty.onExit((ev) => {
       this.terms.delete(id)
       this.send('term:exit', { id, exitCode: ev.exitCode })
+      onExit?.(ev.exitCode)
     })
     return id
   }

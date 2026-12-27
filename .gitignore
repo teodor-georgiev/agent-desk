@@ -1,6 +1,8 @@
 node_modules/
 out/
+out-qa/
 dist/
+.agent-desk-qa.pid
 *.log
 *.tsbuildinfo
 .probe-cwd/

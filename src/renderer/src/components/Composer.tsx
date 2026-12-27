@@ -1,6 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useApp, type SessionState } from '../store'
 import type { AttachmentImage } from '../../../shared/types'
+import {
+  mergeSlashCommands,
+  parseSlashInput,
+  rankSlashCommands,
+  resolveAgentCommand,
+  resolveSlashDispatch,
+  slashCommandText,
+  slashQuery,
+  type SlashItem
+} from '../lib/slash'
 import {
   BrandIcon,
   IconArrowUp,
@@ -74,6 +84,8 @@ export function Composer({
   const [attachments, setAttachments] = useState<AttachmentImage[]>([])
   const [menu, setMenu] = useState<'model' | 'effort' | 'mode' | null>(null)
   const [filter, setFilter] = useState('')
+  const [slashSel, setSlashSel] = useState(0)
+  const [slashClosed, setSlashClosed] = useState(false)
   const busyEnter = useApp((s) => s.busyEnter)
   const setBusyEnter = useApp((s) => s.setBusyEnter)
   const defaultModes = useApp((s) => s.defaultModes)
@@ -81,9 +93,10 @@ export function Composer({
   const lastDelegateCount = session.lastDelegateCount
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const slashListRef = useRef<HTMLDivElement>(null)
 
   const attach = async (): Promise<void> => {
-    if (session.busy) return
+    if (session.busy || session.starting || session.loading) return
     try {
       const imgs = await window.agentApi.pickImages()
       if (imgs.length) setAttachments((a) => [...a, ...imgs].slice(0, 8))
@@ -133,8 +146,172 @@ export function Composer({
       ? `New sessions: ${modeLabel(builtinDefault.id, builtinDefault.name)} (built-in)`
       : 'New sessions: agent default'
 
+  const slashItems = useMemo(() => mergeSlashCommands(session.availableCommands), [session.availableCommands])
+  const slashQueryText = slashQuery(text)
+  const slashMatches = slashQueryText !== null ? rankSlashCommands(slashItems, slashQueryText) : []
+  const slashOpen = slashQueryText !== null && !slashClosed && slashMatches.length > 0
+  const slashSelIdx = slashMatches.length ? Math.min(slashSel, slashMatches.length - 1) : 0
+
+  useEffect(() => {
+    if (!slashOpen) return
+    const list = slashListRef.current
+    const el = list?.children[slashSelIdx] as HTMLElement | undefined
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [slashOpen, slashSelIdx, slashMatches.length])
+
+  const sendAgentSlash = (name: string, args: string): void => {
+    const st = useApp.getState()
+    if (session.busy) {
+      st.setToast(`Cannot run /${name} while the agent is working — wait for the current turn to finish.`)
+      return
+    }
+    onSend(slashCommandText(name, args))
+    setText('')
+    setAttachments([])
+    setMenu(null)
+    setSlashClosed(false)
+  }
+
+  const runLocalSlash = (item: SlashItem, args: string): void => {
+    const st = useApp.getState()
+    switch (item.name) {
+      case 'new':
+        onNewSession?.()
+        return
+      case 'mode': {
+        if (!args) {
+          setMenu('mode')
+          return
+        }
+        const q = args.toLowerCase()
+        const m =
+          modes.find((x) => x.id.toLowerCase() === q) ??
+          modes.find((x) => modeLabel(x.id, x.name).toLowerCase() === q) ??
+          modes.find((x) => x.id.toLowerCase().includes(q) || x.name.toLowerCase().includes(q))
+        if (!m) {
+          st.setToast(`Unknown mode "${args}". Available: ${modes.map((x) => x.id).join(', ') || 'none'}`)
+          return
+        }
+        if (m.id !== currentMode) onMode(m.id)
+        return
+      }
+      case 'model': {
+        if (!args) {
+          setMenu('model')
+          return
+        }
+        const q = args.toLowerCase()
+        const opts = modelOpt?.options ?? []
+        const m =
+          opts.find((o) => o.value.toLowerCase() === q) ??
+          opts.find((o) => o.name.toLowerCase() === q) ??
+          opts.find((o) => o.name.toLowerCase().includes(q) || o.value.toLowerCase().includes(q))
+        if (!modelOpt || !m) {
+          st.setToast(`Unknown model "${args}".`)
+          return
+        }
+        if (m.value !== modelOpt.currentValue) onConfig(modelOpt.id, m.value)
+        return
+      }
+      case 'effort': {
+        if (!args) {
+          setMenu('effort')
+          return
+        }
+        const q = args.toLowerCase()
+        const opts = effortOpt?.options ?? []
+        const m =
+          opts.find((o) => o.value.toLowerCase() === q) ??
+          opts.find((o) => o.name.toLowerCase() === q) ??
+          opts.find((o) => o.name.toLowerCase().includes(q) || o.value.toLowerCase().includes(q))
+        if (!effortOpt || !m) {
+          st.setToast(`Unknown effort "${args}".`)
+          return
+        }
+        if (m.value !== effortOpt.currentValue) onConfig(effortOpt.id, m.value)
+        return
+      }
+      case 'plan': {
+        const pm = modes.find((m) => m.id.toLowerCase().includes('plan') || m.name.toLowerCase().includes('plan'))
+        if (pm) {
+          void (async () => {
+            await st.setMode(pm.id, session.id).catch(() => {})
+            if (args) await st.sendPrompt(args, session.id)
+          })()
+          return
+        }
+        const agentPlan = resolveAgentCommand('plan', session.availableCommands ?? [])
+        if (agentPlan) {
+          sendAgentSlash(agentPlan.name, args)
+          return
+        }
+        st.setToast('This agent exposes no plan mode.')
+        return
+      }
+      case 'rename': {
+        if (!args) {
+          st.setToast(`Session name: ${session.title?.trim() || 'New session'}`)
+          return
+        }
+        st.renameSession(session.id, args)
+        return
+      }
+      case 'theme': {
+        const q = args.toLowerCase()
+        if (!q) st.setTheme(st.theme === 'dark' ? 'light' : 'dark')
+        else if (q === 'dark' || q === 'light') st.setTheme(q)
+        else st.setToast('Usage: /theme [dark|light]')
+        return
+      }
+      case 'copy':
+        void st.copyLastReply(session.id)
+        return
+      case 'help':
+        setText('/')
+        setSlashClosed(false)
+        areaRef.current?.focus()
+        return
+      default:
+        return
+    }
+  }
+
+  const runSlashItem = (item: SlashItem): void => {
+    const parsed = parseSlashInput(text)
+    const typedSame =
+      !!parsed &&
+      (parsed.name.toLowerCase() === item.name.toLowerCase() ||
+        (item.aliases ?? []).some((a) => a.toLowerCase() === parsed.name.toLowerCase()))
+    const args = parsed && typedSame ? parsed.args : ''
+    if (item.local) {
+      runLocalSlash(item, args)
+      if (item.name !== 'help') {
+        setText('')
+        setAttachments([])
+      }
+      setSlashClosed(false)
+      return
+    }
+    sendAgentSlash(item.name, args)
+  }
+
   const send = (): void => {
     const t = text.trim()
+    const parsed = parseSlashInput(t)
+    if (parsed) {
+      const dispatch = resolveSlashDispatch(parsed.name, session.availableCommands ?? [])
+      if (dispatch.kind === 'local') {
+        runLocalSlash(dispatch.item, parsed.args)
+        if (dispatch.item.name !== 'help') {
+          setText('')
+          setAttachments([])
+        }
+        setSlashClosed(false)
+        return
+      }
+      sendAgentSlash(dispatch.name, parsed.args)
+      return
+    }
     if (session.busy) {
       if (!t) return
       onSend(t)
@@ -155,6 +332,34 @@ export function Composer({
 
   return (
     <div className="composer" ref={rootRef}>
+      {slashOpen ? (
+        <div className="menu slash-menu">
+          <div className="menu-title">Slash commands</div>
+          <div className="menu-list" ref={slashListRef}>
+            {slashMatches.map((item, i) => (
+              <button
+                key={item.name}
+                className={`menu-item slash-item ${i === slashSelIdx ? 'selected' : ''}`}
+                onMouseEnter={() => setSlashSel(i)}
+                onClick={() => runSlashItem(item)}
+              >
+                <span className="mi-lead slash-lead">/</span>
+                <span className="mi-text">
+                  <span className="slash-line">
+                    <span className="mi-name">{item.name}</span>
+                    {item.hint ? <span className="slash-hint">{item.hint}</span> : null}
+                    {item.aliases?.length ? <span className="slash-alias">({item.aliases.join(', ')})</span> : null}
+                    {item.local ? <span className="slash-badge">desk</span> : null}
+                  </span>
+                  {item.description ? <span className="mi-desc slash-desc">{item.description}</span> : null}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="slash-foot">↑↓ navigate · Enter run · Tab insert · Esc close</div>
+        </div>
+      ) : null}
+
       {menu === 'model' && modelOpt?.options ? (
         <div className="menu model-menu">
           <input
@@ -286,12 +491,56 @@ export function Composer({
             ? busyEnter === 'steer'
               ? 'Steer the running turn… (Enter)'
               : 'Queue a follow-up… (Enter)'
-            : 'Build anything'
+            : session.starting
+              ? 'Session starting — type your first message now (it sends as soon as it is ready)'
+              : session.loading
+                ? 'Loading session — type to queue a message'
+                : 'Build anything'
         }
         rows={2}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value)
+          setSlashClosed(false)
+          setSlashSel(0)
+        }}
         onKeyDown={(e) => {
+          if (slashOpen && slashMatches.length > 0) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              setSlashSel((v) => (v + 1) % slashMatches.length)
+              return
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              setSlashSel((v) => (v - 1 + slashMatches.length) % slashMatches.length)
+              return
+            }
+            if (
+              e.key === 'Tab' ||
+              (e.key === 'ArrowRight' && (e.currentTarget.selectionStart ?? text.length) === text.length)
+            ) {
+              e.preventDefault()
+              const it = slashMatches[slashSelIdx]
+              if (it) {
+                setText(`/${it.name} `)
+                setSlashClosed(true)
+                setSlashSel(0)
+              }
+              return
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              setSlashClosed(true)
+              return
+            }
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              const it = slashMatches[slashSelIdx]
+              if (it) runSlashItem(it)
+              return
+            }
+          }
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault()
             send()
@@ -307,9 +556,15 @@ export function Composer({
           ) : null}
           <button
             className="pill icon-pill"
-            disabled={session.busy}
+            disabled={session.busy || session.starting || session.loading}
             onClick={() => void attach()}
-            title={session.busy ? 'Attach images after this turn finishes' : 'Attach images'}
+            title={
+              session.busy
+                ? 'Attach images after this turn finishes'
+                : session.starting || session.loading
+                  ? 'Attach images once the session is ready'
+                  : 'Attach images'
+            }
           >
             <IconPaperclip size={15} />
           </button>

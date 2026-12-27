@@ -55,6 +55,8 @@ export interface SessionState {
   cwd: string
   title?: string
   loading?: boolean
+  /** Optimistic pane created before the backend session exists. */
+  starting?: boolean
   items: Item[]
   busy: boolean
   queue: string[]
@@ -84,6 +86,8 @@ const DATA_VIZ_HINT =
 
 let seq = 0
 const nid = (): string => `i${++seq}`
+let tmpSeq = 0
+const tempSessionId = (): string => `tmp:${Date.now().toString(36)}-${++tmpSeq}`
 
 function loadTheme(): Theme {
   try {
@@ -316,6 +320,9 @@ function projectContext(state: {
       'Shared project memory: .agent-desk/MEMORY.md — read it if it exists, and append your findings there so future sessions keep the progress.'
     )
   }
+  lines.push(
+    '[agent-desk · rules] Never close, kill or restart the running agent-desk app/window (no taskkill/Stop-Process on electron.exe, no closing the window, no relaunch). To implement and test changes to agent-desk, use the isolated QA instance (`npm run qa`, builds into out-qa with its own profile); the live window\'s auto-build/hot-reload is paused while QA is running. Only apply updates to the live app via the Update button when the user asks.'
+  )
   return lines.join('\n')
 }
 
@@ -367,7 +374,6 @@ interface AppState {
   activeId: string | null
   sidebarSessions: SessionSummary[]
   sidebarLoading: boolean
-  creating: boolean
   toast: string | null
   fullscreen: boolean
   theme: Theme
@@ -380,6 +386,9 @@ interface AppState {
   terminalOpen: boolean
   gridCols: number
   defaultModes: Record<string, string>
+  updating: boolean
+  isQa: boolean
+  terminalLogin: { backend: BackendId; nonce: number } | null
 
   loadBackends: () => Promise<void>
   setBackend: (b: BackendId) => void
@@ -414,6 +423,9 @@ interface AppState {
   deleteSession: (summary: SessionSummary) => Promise<void>
   copyLastReply: (sessionId?: string) => Promise<void>
   toggleTerminal: (open?: boolean) => void
+  updateApp: () => Promise<void>
+  openLogin: () => void
+  clearTerminalLogin: () => void
   setGridCols: (n: number) => void
   clearPlan: (sessionId?: string) => void
   answerPermission: (requestId: string, optionId: string | null, sessionId?: string) => Promise<void>
@@ -433,6 +445,7 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
   const sessions: Record<string, SessionState> = { ...state.sessions }
   const drafts = new Map<string, SessionState>()
   let order: string[] | undefined
+  let activeId: string | undefined
   let sidebarSessions: SessionSummary[] | undefined
   let toast: string | undefined
   let changed = false
@@ -525,6 +538,30 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
     return ''
   }
 
+  const parseSubResult = (
+    raw: string
+  ): { text: string; used?: number; turns?: number; toolUses?: number; durationMs?: number } => {
+    let text = raw
+    let used: number | undefined
+    let turns: number | undefined
+    let toolUses: number | undefined
+    let durationMs: number | undefined
+    const m = raw.match(/<usage>([\s\S]*?)<\/usage>/)
+    if (m) {
+      const inner = m[1]
+      const n = (k: string): number | undefined => {
+        const mm = inner.match(new RegExp(k + ':\\s*(\\d+)'))
+        return mm ? Number(mm[1]) : undefined
+      }
+      used = n('total_tokens')
+      toolUses = n('tool_uses')
+      turns = n('turns')
+      durationMs = n('duration_ms')
+      text = raw.replace(/<usage>[\s\S]*?<\/usage>/g, '').trim()
+    }
+    return { text, used, turns, toolUses, durationMs }
+  }
+
   const subAppendChunk = (sub: SubagentState, text: string, thought: boolean): void => {
     sub.items = [...(sub.items ?? [])]
     const items = sub.items
@@ -561,6 +598,28 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
 
   for (const ev of batch) {
     if (ev.type === 'session_started') {
+      const rep = ev.replaces
+      if (rep && sessions[rep]) {
+        const ph = sessions[rep]
+        delete sessions[rep]
+        if (!sessions[ev.sessionId]) {
+          sessions[ev.sessionId] = {
+            ...ph,
+            id: ev.sessionId,
+            backend: ev.backend,
+            cwd: ev.cwd,
+            starting: false,
+            loading: false
+          }
+        }
+        order = order ?? [...state.order]
+        const oi = order.indexOf(rep)
+        if (oi >= 0) order[oi] = ev.sessionId
+        order = order.filter((x, i, arr) => arr.indexOf(x) === i)
+        if (state.activeId === rep) activeId = ev.sessionId
+        changed = true
+        continue
+      }
       if (sessions[ev.sessionId]) continue
       sessions[ev.sessionId] = newSessionState(ev.sessionId, ev.backend, ev.cwd)
       order = order ?? [...state.order]
@@ -640,10 +699,18 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
         if (d.subagents?.some((x) => x.id === subId)) {
           const sub = subagentFor(d, subId)
           if (ev.patch.status) sub.state = subagentStateOf(ev.patch.status)
-          const txt = deepText(ev.patch.content) || deepText(ev.patch.rawOutput)
-          if (txt) subSetResultText(sub, txt)
+          const rawTxt = deepText(ev.patch.content) || deepText(ev.patch.rawOutput)
+          if (rawTxt) {
+            const parsed = parseSubResult(rawTxt)
+            if (parsed.text) subSetResultText(sub, parsed.text)
+            if (parsed.used != null) sub.usage = { ...(sub.usage ?? {}), used: parsed.used }
+            if (parsed.turns != null) sub.turns = parsed.turns
+            if (parsed.toolUses != null) sub.toolUses = parsed.toolUses
+            if (parsed.durationMs != null) sub.durationMs = parsed.durationMs
+          }
           if (ev.patch.status && ev.patch.status !== 'in_progress' && ev.patch.status !== 'pending') {
             closeSubStreaming(sub)
+            if (sub.state === 'pending' || sub.state === 'running') sub.state = 'idle'
           }
           sub.updatedAt = Date.now()
         }
@@ -805,6 +872,7 @@ function reduceBatch(state: AppState, batch: AgentEvent[]): AppState {
   for (const [sid, d] of drafts) sessions[sid] = d
   const next: AppState = { ...state, sessions }
   if (order) next.order = order
+  if (activeId !== undefined) next.activeId = activeId
   if (sidebarSessions) next.sidebarSessions = sidebarSessions
   if (toast !== undefined) next.toast = toast
   return next
@@ -828,7 +896,6 @@ export const useApp = create<AppState>((set, get) => ({
   activeId: null,
   sidebarSessions: [],
   sidebarLoading: false,
-  creating: false,
   toast: null,
   fullscreen: false,
   theme: loadTheme(),
@@ -847,14 +914,19 @@ export const useApp = create<AppState>((set, get) => ({
   })(),
   gridCols: loadGridCols(),
   defaultModes: loadDefaultModes(),
+  updating: false,
+  isQa: false,
+  terminalLogin: null,
 
   async loadBackends() {
     try {
       const backends = await window.agentApi.getBackends()
+      const isQa = await window.agentApi.isQa().catch(() => false)
       const current = get().backend
       const firstAvail = backends.find((b) => b.available)?.id ?? current
       const keep = backends.find((b) => b.id === current)?.available ? current : firstAvail
-      set({ backends, backend: keep })
+      set({ backends, backend: keep, isQa })
+      void window.agentApi.prewarm(keep, get().cwd || undefined).catch(() => {})
     } catch (e) {
       set({ toast: `Failed to load backends: ${String((e as Error)?.message ?? e)}` })
     }
@@ -862,10 +934,12 @@ export const useApp = create<AppState>((set, get) => ({
 
   setBackend(b) {
     set({ backend: b })
+    void window.agentApi.prewarm(b, get().cwd || undefined).catch(() => {})
   },
 
   setCwd(cwd) {
     set({ cwd })
+    void window.agentApi.prewarm(get().backend, cwd || undefined).catch(() => {})
     void get().loadProject(cwd)
   },
 
@@ -873,6 +947,7 @@ export const useApp = create<AppState>((set, get) => ({
     const dir = await window.agentApi.pickFolder()
     if (dir) {
       set({ cwd: dir })
+      void window.agentApi.prewarm(get().backend, dir).catch(() => {})
       void get().loadProject(dir)
     }
   },
@@ -973,36 +1048,73 @@ export const useApp = create<AppState>((set, get) => ({
 
   async newSession() {
     const { cwd, backend, defaultModes } = get()
-    set({ creating: true, toast: null })
+    const tempId = tempSessionId()
+    const placeholder: SessionState = {
+      ...newSessionState(tempId, backend, cwd),
+      starting: true
+    }
+    set((st) => ({
+      sessions: { ...st.sessions, [tempId]: placeholder },
+      order: [...st.order, tempId],
+      activeId: tempId,
+      toast: null
+    }))
     try {
       const mode = defaultModes[backend]
-      const res = await window.agentApi.createSession(backend, mode ? { cwd, mode } : { cwd })
+      const opts = mode ? { cwd, mode, clientTempId: tempId } : { cwd, clientTempId: tempId }
+      const res = await window.agentApi.createSession(backend, opts)
+      const stNow = get()
+      const stillOpen = stNow.order.includes(tempId) || stNow.order.includes(res.sessionId)
+      if (!stillOpen) {
+        window.agentApi.disposeSession(res.sessionId).catch(() => {})
+        set((st) => {
+          const sessions = { ...st.sessions }
+          delete sessions[tempId]
+          delete sessions[res.sessionId]
+          return { sessions }
+        })
+        return
+      }
       set((st) => {
-        const existing = st.sessions[res.sessionId]
-        const session: SessionState = existing
-          ? {
-              ...existing,
-              configOptions: res.configOptions,
-              modes: res.modes ?? existing.modes,
-              availableCommands: res.availableCommands ?? existing.availableCommands
-            }
-          : {
-              ...newSessionState(res.sessionId, backend, cwd),
-              configOptions: res.configOptions,
-              modes: res.modes ?? null,
-              availableCommands: res.availableCommands ?? []
-            }
+        const sessions = { ...st.sessions }
+        const ph = sessions[tempId]
+        const existing = sessions[res.sessionId]
+        if (ph) delete sessions[tempId]
+        const base = ph ?? existing ?? newSessionState(res.sessionId, backend, cwd)
+        const session: SessionState = {
+          ...base,
+          id: res.sessionId,
+          backend,
+          cwd,
+          starting: false,
+          loading: false,
+          configOptions: res.configOptions,
+          modes: res.modes ?? base.modes ?? null,
+          availableCommands: res.availableCommands ?? base.availableCommands ?? []
+        }
+        sessions[res.sessionId] = session
+        const mapped = st.order.map((x) => (x === tempId ? res.sessionId : x))
+        const order = mapped.filter((x, i, arr) => arr.indexOf(x) === i)
+        if (!order.includes(res.sessionId)) order.push(res.sessionId)
         return {
-          sessions: { ...st.sessions, [res.sessionId]: session },
-          order: st.order.includes(res.sessionId) ? st.order : [...st.order, res.sessionId],
-          activeId: res.sessionId
+          sessions,
+          order,
+          activeId: st.activeId === tempId ? res.sessionId : st.activeId
         }
       })
       void get().refreshSessions()
+      const after = get().sessions[res.sessionId]
+      if (after && !after.busy && (after.pendingSteer || after.queue.length > 0)) {
+        void get().flushSession(res.sessionId)
+      }
     } catch (e) {
-      set({ toast: `Could not start session: ${String((e as Error)?.message ?? e)}` })
-    } finally {
-      set({ creating: false })
+      set((st) => {
+        const sessions = { ...st.sessions }
+        delete sessions[tempId]
+        const order = st.order.filter((x) => x !== tempId)
+        const activeId = st.activeId === tempId ? (order[order.length - 1] ?? null) : st.activeId
+        return { sessions, order, activeId, toast: `Could not start session: ${String((e as Error)?.message ?? e)}` }
+      })
     }
   },
 
@@ -1039,6 +1151,10 @@ export const useApp = create<AppState>((set, get) => ({
         }
         return reduceBatch(base, replay)
       })
+      const afterOpen = get().sessions[summary.id]
+      if (afterOpen && !afterOpen.busy && (afterOpen.pendingSteer || afterOpen.queue.length > 0)) {
+        void get().flushSession(summary.id)
+      }
     } catch (e) {
       pendingReplay.delete(summary.id)
       set((s) => {
@@ -1138,6 +1254,15 @@ export const useApp = create<AppState>((set, get) => ({
     if (!sid || (!t && !hasImages)) return
     const cur = sessions[sid]
     if (!cur) return
+    if (cur.starting || cur.loading) {
+      if (!t) return
+      set((s) => {
+        const c = s.sessions[sid]
+        if (!c) return {}
+        return { sessions: { ...s.sessions, [sid]: { ...c, queue: [...(c.queue ?? []), t] } } }
+      })
+      return
+    }
     const slash = hasImages ? null : parseSlashInput(t)
     if (slash && cur.busy) {
       set({ toast: `Cannot run /${slash.name} while the agent is working — wait for the current turn to finish.` })
@@ -1221,7 +1346,7 @@ export const useApp = create<AppState>((set, get) => ({
 
   async flushSession(sid) {
     const s = get().sessions[sid]
-    if (!s || s.busy) return
+    if (!s || s.busy || s.starting || s.loading) return
     if (s.pendingSteer) {
       const t = s.pendingSteer
       set((st) => {
@@ -1440,6 +1565,42 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
+  async updateApp() {
+    if (get().updating) return
+    set({ updating: true, toast: 'Rebuilding…' })
+    try {
+      const result = await window.agentApi.updateApp()
+      if (!result.ok) set({ toast: `Update failed: ${result.error ?? 'unknown error'}` })
+      else if (result.changed === 'none') set({ toast: 'Already up to date.' })
+      else if (result.changed === 'renderer') set({ toast: 'Updated — reloading…' })
+      else set({ toast: 'Updated — the app is restarting…' })
+    } catch (e) {
+      set({ toast: `Update failed: ${String((e as Error)?.message ?? e)}` })
+    } finally {
+      set({ updating: false })
+    }
+  },
+
+  openLogin() {
+    const st = get()
+    const b = (st.activeId ? st.sessions[st.activeId]?.backend : undefined) ?? st.backend
+    const info = st.backends.find((x) => x.id === b)
+    if (info && info.available === false) {
+      set({ toast: `${info.label} is not available on this machine` })
+      return
+    }
+    set({ terminalOpen: true, terminalLogin: { backend: b, nonce: Date.now() } })
+    try {
+      localStorage.setItem('agent-desk-terminal-open', '1')
+    } catch {
+      /* ignore */
+    }
+  },
+
+  clearTerminalLogin() {
+    set({ terminalLogin: null })
+  },
+
   setGridCols(n) {
     set({ gridCols: n })
     try {
@@ -1592,7 +1753,7 @@ export const useApp = create<AppState>((set, get) => ({
           return next === state ? {} : next
         })
         for (const [sid, s] of Object.entries(get().sessions)) {
-          if (!s.busy && !s.loading && (s.pendingSteer || (s.queue && s.queue.length > 0))) {
+          if (!s.busy && !s.loading && !s.starting && (s.pendingSteer || (s.queue && s.queue.length > 0))) {
             void get().flushSession(sid)
           }
         }

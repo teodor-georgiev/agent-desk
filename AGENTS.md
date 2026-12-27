@@ -49,6 +49,39 @@ So the update loop is simply: edit source → save → the running app rebuilds
 and applies it on its own. `npm run dev` additionally gives instant Vite HMR
 for renderer edits.
 
+## Never close the running app
+
+A live agent-desk window may be in active use. Never close, kill or restart it
+(no `taskkill` / `Stop-Process` on `electron.exe`, no closing the window, no
+`app.relaunch()` on it) unless the user explicitly asks.
+
+## Test changes in the isolated QA instance
+
+Implement changes in `src/` as usual, but test them in the separate QA app:
+
+    npm run qa        (or: node scripts/run-qa.mjs)
+
+- Builds into `out-qa/` (never `out/`) and launches `agent-desk (QA)` with its
+  own profile (`%APPDATA%\agent-desk-qa`, passed via `--user-data-dir`).
+- The QA window shows a `QA` badge in the top bar.
+- While the QA instance is running it writes `.agent-desk-qa.pid`; the live
+  window's auto-build and hot-reload watchers pause themselves and ignore
+  `src/` + `out/` changes, so the live app is never rebuilt, reloaded or
+  relaunched during QA testing.
+- The QA instance has its own auto-build/hot-reload watcher: editing source
+  rebuilds `out-qa/` and reloads the QA window only. Main/preload edits
+  relaunch the QA window only.
+- If a QA instance is already running, `npm run qa` reports its pid and
+  exits — just edit source and it auto-rebuilds.
+
+## Applying changes to the live app
+
+Only apply to the live window on purpose, via the **Update** button in the top
+bar (rebuilds and applies in place: renderer reload, or relaunch when
+main/preload changed). The **Login** button in the top bar runs the selected
+agent CLI's interactive login (cmdc / claude / codex / opencode) in the in-app
+terminal.
+
 ## Multiple instances
 
 Every launch of the app (shortcut, `launch.cmd`, exe) starts a new process:

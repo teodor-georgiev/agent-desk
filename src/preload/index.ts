@@ -17,8 +17,11 @@ const api: AgentApi = {
   pickImages: () => ipcRenderer.invoke('agent:pickImages'),
   createSession: (backend: BackendId, opts: CreateSessionOptions) =>
     ipcRenderer.invoke('agent:createSession', backend, opts),
+  prewarm: (backend: BackendId, cwd?: string) => ipcRenderer.invoke('agent:prewarm', backend, cwd),
   prompt: (sessionId: string, text: string, images?: AttachmentImage[]) =>
     ipcRenderer.invoke('agent:prompt', sessionId, text, images),
+  webSearch: (text: string) => ipcRenderer.invoke('web:search', text),
+  openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
   cancel: (sessionId: string) => ipcRenderer.invoke('agent:cancel', sessionId),
   respondPermission: (sessionId: string, requestId: string, optionId: string | null) =>
     ipcRenderer.invoke('agent:respondPermission', sessionId, requestId, optionId),
@@ -66,6 +69,10 @@ const api: AgentApi = {
   projectCloneRepo: (dir: string | undefined, url: string) => ipcRenderer.invoke('project:cloneRepo', dir, url),
   toggleFullscreen: () => ipcRenderer.invoke('app:toggleFullscreen'),
   isFullscreen: () => ipcRenderer.invoke('app:isFullscreen'),
+  isQa: () => ipcRenderer.invoke('app:isQa'),
+  updateApp: () => ipcRenderer.invoke('app:update'),
+  termCreateLogin: (backend: BackendId, cwd?: string, cols?: number, rows?: number) =>
+    ipcRenderer.invoke('term:createLogin', backend, cwd, cols, rows),
   onFullscreen: (cb: (fullscreen: boolean) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, fullscreen: boolean): void => cb(fullscreen)
     ipcRenderer.on('app:fullscreen', listener)

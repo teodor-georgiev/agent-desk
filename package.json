@@ -11,6 +11,7 @@
     "start": "node scripts/run-electron-vite.mjs preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "probe": "node scripts/probe-acp.mjs",
+    "qa": "node scripts/run-qa.mjs",
     "package": "electron-builder --win dir"
   },
   "dependencies": {

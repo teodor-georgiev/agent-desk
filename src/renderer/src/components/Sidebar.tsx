@@ -93,7 +93,6 @@ export function Sidebar(): React.JSX.Element {
   const sessions = useApp((s) => s.sidebarSessions)
   const sidebarLoading = useApp((s) => s.sidebarLoading)
   const activeId = useApp((s) => s.activeId)
-  const creating = useApp((s) => s.creating)
   const order = useApp((s) => s.order)
   const pinned = useApp((s) => s.pinned)
   const archived = useApp((s) => s.archived)
@@ -288,8 +287,8 @@ export function Sidebar(): React.JSX.Element {
         {backends.length === 0 ? <div className="empty-note">Loading…</div> : null}
       </div>
 
-      <button className="new-session-btn" disabled={creating} onClick={() => void useApp.getState().newSession()}>
-        <IconPlus size={14} /> {creating ? 'Starting…' : 'New session'}
+      <button className="new-session-btn" title="New session (Ctrl+N)" onClick={() => void useApp.getState().newSession()}>
+        <IconPlus size={14} /> New session
       </button>
 
       <button className="cwd-row" title="Change working folder" onClick={() => void useApp.getState().pickCwd()}>

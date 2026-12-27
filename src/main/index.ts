@@ -6,17 +6,30 @@ import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { SessionManager } from './sessionManager'
 import { TerminalManager } from './terminal'
+import { resolveLoginSpec } from './backends'
+import { webSearch } from './websearch'
 import type {
   AttachmentImage,
   AutostartPayload,
   BackendId,
   CloneRepoResult,
   CreateSessionOptions,
+  LoginTermInfo,
   ProjectUpload,
-  Theme
+  Theme,
+  UpdateChanged,
+  UpdateResult
 } from '../shared/types'
 
 nativeTheme.themeSource = 'dark'
+
+const IS_QA = process.env.AGENT_DESK_QA === '1'
+const APP_ROOT = path.resolve(__dirname, '..', '..')
+const OUT_SUBDIR = IS_QA ? 'out-qa' : 'out'
+const OUT_DIR = path.join(APP_ROOT, OUT_SUBDIR)
+const QA_MARKER = path.join(APP_ROOT, '.agent-desk-qa.pid')
+
+app.setName('agent-desk')
 
 // --- multiple instances: every launch gets its own slot. Slot 1 keeps the default
 // userData; slots 2+ get an isolated AppData\Roaming\agent-desk-N profile so several
@@ -100,9 +113,46 @@ function releaseInstanceClaim(): void {
   }
 }
 
+function writeQaMarker(): void {
+  if (!IS_QA) return
+  try {
+    fs.writeFileSync(QA_MARKER, String(process.pid))
+  } catch {
+    /* ignore */
+  }
+}
+
+function releaseQaMarker(): void {
+  if (!IS_QA) return
+  try {
+    if (readLockPid(QA_MARKER) === process.pid) fs.unlinkSync(QA_MARKER)
+  } catch {
+    /* ignore */
+  }
+}
+
+function isQaActive(): boolean {
+  const pid = readLockPid(QA_MARKER)
+  if (!pid || pid === process.pid) return false
+  return isPidAlive(pid)
+}
+
 let mainWindow: BrowserWindow | null = null
 let manager: SessionManager | null = null
 let terminals: TerminalManager | null = null
+
+function openExternalSafe(raw: string): boolean {
+  try {
+    const u = new URL(String(raw ?? ''))
+    if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') {
+      void shell.openExternal(u.toString())
+      return true
+    }
+  } catch {
+    /* invalid URL */
+  }
+  return false
+}
 
 function parseAutostartArgs(): AutostartPayload | null {
   const args = process.argv.slice(1)
@@ -182,60 +232,92 @@ function watchDirContent(dir: string, onChange: () => void, delayMs: number): vo
   }
 }
 
-let buildRunning = false
-let buildAgain = false
+interface BuildOutcome {
+  ok: boolean
+  error?: string
+}
 
-function runAutoBuild(appRoot: string): void {
-  if (buildRunning) {
-    buildAgain = true
-    return
+let buildActive: Promise<BuildOutcome> | null = null
+let buildFollowUp: Promise<BuildOutcome> | null = null
+
+function runBuildOnce(): Promise<BuildOutcome> {
+  return new Promise((resolve) => {
+    const started = Date.now()
+    const nodeCand = path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'nodejs', 'node.exe')
+    const exe = fs.existsSync(nodeCand) ? nodeCand : 'node'
+    const bin = path.join(APP_ROOT, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js')
+    const args = IS_QA ? [bin, 'build', '--outDir', 'out-qa'] : [bin, 'build']
+    const env = { ...process.env }
+    delete env.ELECTRON_RUN_AS_NODE
+    let settled = false
+    const tailLines = (errOut: string): string =>
+      errOut
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-4)
+        .join(' | ')
+    try {
+      const child = spawn(exe, args, { cwd: APP_ROOT, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+      let errOut = ''
+      child.stderr?.on('data', (d: Buffer) => {
+        errOut += String(d)
+        if (errOut.length > 4000) errOut = errOut.slice(-4000)
+      })
+      child.on('exit', (code) => {
+        if (settled) return
+        settled = true
+        const tail = tailLines(errOut)
+        logLine(`[auto-build] built in ${Date.now() - started}ms (code ${code ?? 'null'})${code ? ' ' + tail : ''}`)
+        if (code === 0) resolve({ ok: true })
+        else resolve({ ok: false, error: tail || `electron-vite build exited with code ${code ?? 'null'}` })
+      })
+      child.on('error', (e) => {
+        if (settled) return
+        settled = true
+        logLine(`[auto-build] failed: ${e.message}`)
+        resolve({ ok: false, error: e.message })
+      })
+    } catch (e) {
+      if (settled) return
+      settled = true
+      const msg = String((e as Error)?.message ?? e)
+      logLine(`[auto-build] spawn failed: ${msg}`)
+      resolve({ ok: false, error: msg })
+    }
+  })
+}
+
+function startBuildTracked(): Promise<BuildOutcome> {
+  const p = runBuildOnce()
+  buildActive = p
+  const clear = (): void => {
+    if (buildActive === p) buildActive = null
   }
-  buildRunning = true
-  const started = Date.now()
-  const nodeCand = path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'nodejs', 'node.exe')
-  const exe = fs.existsSync(nodeCand) ? nodeCand : 'node'
-  const bin = path.join(appRoot, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js')
-  const env = { ...process.env }
-  delete env.ELECTRON_RUN_AS_NODE
-  try {
-    const child = spawn(exe, [bin, 'build'], { cwd: appRoot, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
-    let errOut = ''
-    child.stderr?.on('data', (d: Buffer) => {
-      errOut += String(d)
-      if (errOut.length > 4000) errOut = errOut.slice(-4000)
-    })
-    child.on('exit', (code) => {
-      buildRunning = false
-      logLine(
-        `[auto-build] built in ${Date.now() - started}ms (code ${code ?? 'null'})${
-          code ? ' ' + errOut.split('\n').filter(Boolean).slice(-4).join(' | ') : ''
-        }`
-      )
-      if (buildAgain) {
-        buildAgain = false
-        runAutoBuild(appRoot)
-      }
-    })
-    child.on('error', (e) => {
-      buildRunning = false
-      buildAgain = false
-      logLine(`[auto-build] failed: ${e.message}`)
-    })
-  } catch (e) {
-    buildRunning = false
-    buildAgain = false
-    logLine(`[auto-build] spawn failed: ${String((e as Error)?.message ?? e)}`)
+  p.then(clear, clear)
+  return p
+}
+
+function runBuildQueued(): Promise<BuildOutcome> {
+  if (buildFollowUp) return buildFollowUp
+  if (buildActive) {
+    const start = (): Promise<BuildOutcome> => {
+      buildFollowUp = null
+      return startBuildTracked()
+    }
+    buildFollowUp = buildActive.then(start, start)
+    return buildFollowUp
   }
+  return startBuildTracked()
 }
 
 function setupAutoBuild(): void {
   if (app.isPackaged) return
   if (process.env.ELECTRON_RENDERER_URL) return // electron-vite dev has its own HMR + auto restart
   if (process.env.AGENT_DESK_AUTO_BUILD === '0') return
-  const appRoot = app.getAppPath()
-  const srcDir = path.join(appRoot, 'src')
-  if (!fs.existsSync(srcDir) || !fs.existsSync(path.join(appRoot, 'node_modules', 'electron-vite'))) return
-  const lockFile = path.join(appRoot, 'out', '.auto-build-lock')
+  const srcDir = path.join(APP_ROOT, 'src')
+  if (!fs.existsSync(srcDir) || !fs.existsSync(path.join(APP_ROOT, 'node_modules', 'electron-vite'))) return
+  const lockFile = path.join(OUT_DIR, '.auto-build-lock')
   let timer: NodeJS.Timeout | null = null
   try {
     const watcher = fs.watch(srcDir, { recursive: true }, (_evt, filename) => {
@@ -245,6 +327,10 @@ function setupAutoBuild(): void {
         timer = null
         // Several instances (normal + QA profiles) share this out/ folder; only
         // one of them needs to run the build — skip if another just built.
+        if (!IS_QA && isQaActive()) {
+          logLine('[auto-build] QA instance active — skipping rebuild')
+          return
+        }
         try {
           const st = fs.statSync(lockFile)
           if (Date.now() - st.mtimeMs < 2500) return
@@ -257,8 +343,8 @@ function setupAutoBuild(): void {
         } catch {
           /* ignore */
         }
-        logLine('[auto-build] source changed — rebuilding out/')
-        runAutoBuild(appRoot)
+        logLine(`[auto-build] source changed — rebuilding ${OUT_SUBDIR}/`)
+        runBuildQueued()
       }, 300)
     })
     watcher.on('error', () => {})
@@ -267,27 +353,29 @@ function setupAutoBuild(): void {
   }
 }
 
-function setupHotReload(): void {
-  if (app.isPackaged) return
-  if (process.env.ELECTRON_RENDERER_URL) return // electron-vite dev has its own HMR + auto restart
-  if (process.env.AGENT_DESK_HOT_RELOAD === '0') return
-  const outDir = path.join(app.getAppPath(), 'out')
-  // Renderer content changed → reload the window in place. ACP sessions live in
-  // this main process, so open chats survive; open tabs restore from localStorage.
-  watchDirContent(
-    path.join(outDir, 'renderer'),
-    () => {
-      logLine('[hot-reload] renderer rebuilt — reloading window')
-      for (const w of BrowserWindow.getAllWindows()) {
-        w.webContents.reloadIgnoringCache()
-      }
-    },
-    150
-  )
-  // Main / preload code cannot be hot-swapped inside a running Electron process,
-  // so relaunch seamlessly: the window reopens itself and restores open tabs.
-  let relaunching = false
-  const relaunch = (): void => {
+interface OutSigs {
+  main: string
+  preload: string
+  renderer: string
+}
+
+let appliedSigs: OutSigs | null = null
+let relaunchTimer: NodeJS.Timeout | null = null
+let reloadTimer: NodeJS.Timeout | null = null
+let relaunching = false
+
+function outSigs(): OutSigs {
+  return {
+    main: dirSignature(path.join(OUT_DIR, 'main')),
+    preload: dirSignature(path.join(OUT_DIR, 'preload')),
+    renderer: dirSignature(path.join(OUT_DIR, 'renderer'))
+  }
+}
+
+function scheduleRelaunch(): void {
+  if (relaunching || relaunchTimer) return
+  relaunchTimer = setTimeout(() => {
+    relaunchTimer = null
     if (relaunching) return
     relaunching = true
     logLine('[hot-reload] main/preload rebuilt — relaunching app')
@@ -298,9 +386,58 @@ function setupHotReload(): void {
     }
     app.relaunch()
     app.exit(0)
+  }, 250)
+}
+
+function scheduleRendererReload(): void {
+  if (reloadTimer) return
+  reloadTimer = setTimeout(() => {
+    reloadTimer = null
+    logLine('[hot-reload] renderer rebuilt — reloading window')
+    for (const w of BrowserWindow.getAllWindows()) {
+      w.webContents.reloadIgnoringCache()
+    }
+  }, 100)
+}
+
+function applyBuildIfChanged(force: boolean): UpdateChanged {
+  if (!force && !IS_QA && isQaActive()) return 'none'
+  const prev = appliedSigs
+  const next = outSigs()
+  appliedSigs = next
+  if (!prev) return 'none'
+  const mainChanged = next.main !== prev.main
+  const preloadChanged = next.preload !== prev.preload
+  const rendererChanged = next.renderer !== prev.renderer
+  if (mainChanged || preloadChanged) {
+    scheduleRelaunch()
+    return mainChanged && preloadChanged ? 'main+preload' : mainChanged ? 'main' : 'preload'
   }
-  watchDirContent(path.join(outDir, 'main'), relaunch, 400)
-  watchDirContent(path.join(outDir, 'preload'), relaunch, 400)
+  if (rendererChanged) {
+    scheduleRendererReload()
+    return 'renderer'
+  }
+  return 'none'
+}
+
+function setupHotReload(): void {
+  if (app.isPackaged) return
+  if (process.env.ELECTRON_RENDERER_URL) return // electron-vite dev has its own HMR + auto restart
+  if (process.env.AGENT_DESK_HOT_RELOAD === '0') return
+  const onOutChanged = (): void => {
+    if (!IS_QA && isQaActive()) {
+      logLine('[hot-reload] QA instance active — skipping apply')
+      return
+    }
+    applyBuildIfChanged(false)
+  }
+  // Renderer content changed → reload the window in place. ACP sessions live in
+  // this main process, so open chats survive; open tabs restore from localStorage.
+  watchDirContent(path.join(OUT_DIR, 'renderer'), onOutChanged, 150)
+  // Main / preload code cannot be hot-swapped inside a running Electron process,
+  // so relaunch seamlessly: the window reopens itself and restores open tabs.
+  watchDirContent(path.join(OUT_DIR, 'main'), onOutChanged, 400)
+  watchDirContent(path.join(OUT_DIR, 'preload'), onOutChanged, 400)
 }
 
 function projectDirs(dir?: string): { base: string; meta: string; memory: string; uploads: string } {
@@ -407,6 +544,11 @@ function createWindow(): void {
   const saved = loadWindowState()
   const hasSize = typeof saved.width === 'number' && typeof saved.height === 'number' && saved.width >= 640 && saved.height >= 440
   const visible = windowVisibleOnSomeDisplay(saved)
+  const winTitle = IS_QA
+    ? 'agent-desk (QA)'
+    : instanceClaim.instanceNo > 1
+      ? `agent-desk #${instanceClaim.instanceNo}`
+      : 'agent-desk'
   mainWindow = new BrowserWindow({
     width: hasSize ? Math.round(saved.width!) : 1320,
     height: hasSize ? Math.round(saved.height!) : 880,
@@ -414,8 +556,8 @@ function createWindow(): void {
     minWidth: 640,
     minHeight: 440,
     backgroundColor: '#161616',
-    title: instanceClaim.instanceNo > 1 ? `agent-desk #${instanceClaim.instanceNo}` : 'agent-desk',
-    icon: path.join(app.getAppPath(), 'assets', 'icon.ico'),
+    title: winTitle,
+    icon: path.join(APP_ROOT, 'assets', 'icon.ico'),
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#181818', symbolColor: '#d8d8d8', height: 40 },
     autoHideMenuBar: true,
@@ -432,6 +574,20 @@ function createWindow(): void {
     if (saved.fullScreen) mainWindow?.setFullScreen(true)
     else if (saved.maximized) mainWindow?.maximize()
     mainWindow?.show()
+  })
+  const contents = mainWindow.webContents
+  contents.setWindowOpenHandler(({ url }) => {
+    openExternalSafe(url)
+    return { action: 'deny' }
+  })
+  contents.on('will-navigate', (event, url) => {
+    try {
+      const current = contents.getURL()
+      if (current && new URL(current).origin === new URL(url).origin) return
+    } catch {
+      /* fall through */
+    }
+    if (openExternalSafe(url)) event.preventDefault()
   })
   mainWindow.on('closed', () => {
     mainWindow = null
@@ -488,8 +644,25 @@ function registerIpc(): void {
     return next
   })
   ipcMain.handle('app:isFullscreen', () => mainWindow?.isFullScreen() ?? false)
+  ipcMain.handle('app:isQa', () => IS_QA)
+  ipcMain.handle('app:update', async (): Promise<UpdateResult> => {
+    const res = await runBuildQueued()
+    if (!res.ok) return { ok: false, changed: 'none', error: res.error ?? 'build failed' }
+    return { ok: true, changed: applyBuildIfChanged(true) }
+  })
   ipcMain.handle('term:create', (_e, cwd?: string, cols?: number, rows?: number) =>
     terminals!.create(cwd, cols, rows)
+  )
+  ipcMain.handle(
+    'term:createLogin',
+    (_e, backend: BackendId, cwd?: string, cols?: number, rows?: number): LoginTermInfo => {
+      const resolved = resolveLoginSpec(backend)
+      if (!resolved) throw new Error(`No login command found for ${backend}`)
+      const id = terminals!.createWithSpec(resolved.spec, cwd, cols, rows, (exitCode) => {
+        if (exitCode === 0) manager?.resetBackend(backend)
+      })
+      return { id, label: resolved.label }
+    }
   )
   ipcMain.handle('term:input', (_e, id: string, data: string) => terminals!.write(id, data))
   ipcMain.handle('term:resize', (_e, id: string, cols: number, rows: number) => terminals!.resize(id, cols, rows))
@@ -542,9 +715,15 @@ function registerIpc(): void {
   ipcMain.handle('agent:createSession', (_e, backend: BackendId, opts: CreateSessionOptions) =>
     manager!.createSession(backend, opts)
   )
+  ipcMain.handle('agent:prewarm', (_e, backend: BackendId, cwd?: string) => {
+    manager!.prewarm(backend, cwd)
+    return true
+  })
   ipcMain.handle('agent:prompt', (_e, sessionId: string, text: string, images?: AttachmentImage[]) =>
     manager!.prompt(sessionId, text, images)
   )
+  ipcMain.handle('web:search', (_e, text: string) => webSearch(String(text ?? '')))
+  ipcMain.handle('app:openExternal', (_e, url: string) => openExternalSafe(url))
   ipcMain.handle('agent:cancel', (_e, sessionId: string) => manager!.cancel(sessionId))
   ipcMain.handle('agent:respondPermission', (_e, sessionId: string, requestId: string, optionId: string | null) =>
     manager!.respondPermission(sessionId, requestId, optionId)
@@ -641,8 +820,9 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(() => {
+  writeQaMarker()
   manager = new SessionManager({
-    appRoot: app.getAppPath(),
+    appRoot: APP_ROOT,
     broadcast: (ev) => {
       for (const w of BrowserWindow.getAllWindows()) {
         w.webContents.send('agent:event', ev)
@@ -650,6 +830,7 @@ app.whenReady().then(() => {
     },
     log: logLine
   })
+  manager.prewarm('commandcode')
   terminals = new TerminalManager((channel, payload) => {
     for (const w of BrowserWindow.getAllWindows()) {
       w.webContents.send(channel, payload)
@@ -657,6 +838,7 @@ app.whenReady().then(() => {
   })
   registerIpc()
   createWindow()
+  appliedSigs = outSigs()
   setupHotReload()
   setupAutoBuild()
 
@@ -673,10 +855,12 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
   releaseInstanceClaim()
+  releaseQaMarker()
 })
 
 process.on('exit', () => {
   releaseInstanceClaim()
+  releaseQaMarker()
 })
 
 app.on('before-quit', () => {
