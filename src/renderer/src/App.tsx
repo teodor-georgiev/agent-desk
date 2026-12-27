@@ -3,6 +3,7 @@ import { Sidebar } from './components/Sidebar'
 import { ChatView } from './components/ChatView'
 import { TopBar } from './components/TopBar'
 import { CommandPalette } from './components/CommandPalette'
+import { ProjectPanel } from './components/ProjectPanel'
 import { effectiveGridCols, useApp } from './store'
 import type { BackendId, SessionSummary } from '../../shared/types'
 
@@ -196,6 +197,7 @@ export default function App(): React.JSX.Element {
       await useApp.getState().loadBackends()
       if (cancelled) return
       void useApp.getState().refreshSessions()
+      void useApp.getState().loadProject()
       const saved = loadStoredTabs()
       if (saved.length === 0) {
         readyToPersistRef.current = true
@@ -308,6 +310,7 @@ export default function App(): React.JSX.Element {
         </div>
       </div>
       <CommandPalette />
+      <ProjectPanel />
       {toast ? (
         <div className="toast" onClick={() => setToast(null)}>
           {toast}

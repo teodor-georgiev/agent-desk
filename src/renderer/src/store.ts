@@ -4,10 +4,12 @@ import type {
   AttachmentImage,
   BackendId,
   BackendInfo,
+  CloneRepoResult,
   ConfigOptionView,
   ModesView,
   PermissionOption,
   PlanEntry,
+  ProjectUpload,
   SessionSummary,
   Theme,
   ToolCallInfo
@@ -196,6 +198,48 @@ function withDelegation(text: string, maxAgents: number): string {
   return `${delegationDirective(maxAgents)}\n\n${text}`
 }
 
+function loadProjectRepo(): string {
+  try {
+    return localStorage.getItem('agent-desk-project-repo') ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function projectContext(state: {
+  cwd: string
+  homeDir: string
+  projectRepo: string
+  projectMemory: string
+  projectUploads: ProjectUpload[]
+}): string {
+  const dir = state.cwd || state.homeDir || '~'
+  const lines: string[] = ['[agent-desk · project context]', `Project folder: ${dir}`]
+  if (state.projectRepo.trim()) {
+    lines.push(
+      `GitHub repository: ${state.projectRepo.trim()} (this project's repository — clone/pull it here if the folder is empty, and work inside it).`
+    )
+  }
+  const uploads = state.projectUploads ?? []
+  if (uploads.length > 0) {
+    lines.push(
+      `Project uploads (research papers, images, data) are in .agent-desk/uploads/: ${uploads
+        .map((u) => u.name)
+        .join(', ')} — read and use those files directly from that folder.`
+    )
+  }
+  if (state.projectMemory.trim()) {
+    lines.push(
+      'Shared project memory from earlier sessions: .agent-desk/MEMORY.md — READ THIS FILE FIRST so you continue previous progress instead of starting over, and append a short note there when you finish.'
+    )
+  } else {
+    lines.push(
+      'Shared project memory: .agent-desk/MEMORY.md — read it if it exists, and append your findings there so future sessions keep the progress.'
+    )
+  }
+  return lines.join('\n')
+}
+
 export function autoGridCols(n: number): number {
   if (n <= 1) return 1
   if (n <= 4) return 2
@@ -237,6 +281,11 @@ interface AppState {
   backends: BackendInfo[]
   backend: BackendId
   cwd: string
+  homeDir: string
+  projectMemory: string
+  projectUploads: ProjectUpload[]
+  projectRepo: string
+  projectOpen: boolean
   sessions: Record<string, SessionState>
   order: string[]
   activeId: string | null
@@ -258,6 +307,13 @@ interface AppState {
   setBackend: (b: BackendId) => void
   setCwd: (cwd: string) => void
   pickCwd: () => Promise<void>
+  loadProject: (dir?: string) => Promise<void>
+  setProjectRepo: (repo: string) => void
+  saveProjectMemory: (text: string) => Promise<void>
+  addProjectUploads: () => Promise<void>
+  cloneProjectRepo: () => Promise<string | null>
+  setProjectOpen: (open: boolean) => void
+  captureLearning: (sessionId: string) => Promise<void>
   refreshSessions: () => Promise<void>
   newSession: () => Promise<void>
   openSession: (summary: SessionSummary) => Promise<void>
@@ -555,6 +611,11 @@ export const useApp = create<AppState>((set, get) => ({
   backends: [],
   backend: 'commandcode',
   cwd: '',
+  homeDir: '',
+  projectMemory: '',
+  projectUploads: [],
+  projectRepo: loadProjectRepo(),
+  projectOpen: false,
   sessions: {},
   order: [],
   activeId: null,
@@ -590,11 +651,95 @@ export const useApp = create<AppState>((set, get) => ({
 
   setCwd(cwd) {
     set({ cwd })
+    void get().loadProject(cwd)
   },
 
   async pickCwd() {
     const dir = await window.agentApi.pickFolder()
-    if (dir) set({ cwd: dir })
+    if (dir) {
+      set({ cwd: dir })
+      void get().loadProject(dir)
+    }
+  },
+
+  async loadProject(dir) {
+    try {
+      const st = await window.agentApi.projectLoad(dir ?? (get().cwd || undefined))
+      set({
+        homeDir: st.dir || '',
+        projectMemory: st.memory ?? '',
+        projectUploads: st.uploads ?? []
+      })
+    } catch {
+      /* ignore */
+    }
+  },
+
+  setProjectRepo(repo) {
+    const r = repo.trim()
+    set({ projectRepo: r })
+    try {
+      localStorage.setItem('agent-desk-project-repo', r)
+    } catch {
+      /* ignore */
+    }
+  },
+
+  async saveProjectMemory(text) {
+    await window.agentApi.projectWriteMemory(get().cwd || undefined, text).catch(() => {})
+    set({ projectMemory: text })
+  },
+
+  async addProjectUploads() {
+    try {
+      const uploads = await window.agentApi.projectAddUploads(get().cwd || undefined)
+      set({ projectUploads: uploads })
+    } catch (e) {
+      set({ toast: `Could not add files: ${String((e as Error)?.message ?? e)}` })
+    }
+  },
+
+  async cloneProjectRepo() {
+    const repo = get().projectRepo.trim()
+    if (!repo) {
+      set({ toast: 'Set a GitHub repository URL first' })
+      return null
+    }
+    set({ toast: 'Cloning repository…' })
+    const res: CloneRepoResult = await window.agentApi
+      .projectCloneRepo(get().cwd || undefined, repo)
+      .catch((e): CloneRepoResult => ({ ok: false, error: String((e as Error)?.message ?? e) }))
+    if (res.ok && res.path) {
+      set({ cwd: res.path, toast: null })
+      await get().loadProject(res.path)
+      return res.path
+    }
+    set({ toast: `Clone failed: ${res.error ?? 'unknown error'}` })
+    return null
+  },
+
+  setProjectOpen(open) {
+    set({ projectOpen: open })
+  },
+
+  async captureLearning(sessionId) {
+    const s = get().sessions[sessionId]
+    if (!s) return
+    const assistant = [...s.items].reverse().find((it) => it.kind === 'assistant' && it.text.trim())
+    if (!assistant || assistant.kind !== 'assistant') return
+    const user = [...s.items].reverse().find((it) => it.kind === 'user' && it.text.trim())
+    const asked = user && user.kind === 'user' ? user.text.trim().slice(0, 220) : ''
+    const outcome = assistant.text.trim().slice(0, 700)
+    const title = s.title?.trim() || 'Session'
+    const when = new Date().toLocaleString()
+    const entry = `## ${when} — ${title}\n- Session: ${sessionId}\n- Asked: ${asked || '(n/a)'}\n- Outcome: ${outcome}`
+    const targetDir = s.cwd || ''
+    try {
+      const mem = await window.agentApi.projectAppendMemory(targetDir || undefined, entry)
+      if (targetDir.toLowerCase() === (get().cwd || '').toLowerCase()) set({ projectMemory: mem })
+    } catch {
+      /* ignore */
+    }
   },
 
   async refreshSessions() {
@@ -790,7 +935,17 @@ export const useApp = create<AppState>((set, get) => ({
     })
     const withHint = !cur.hintSent && t.length > 0
     let outbound = t
-    if (cur.delegateEnabled && t.length > 0) outbound = withDelegation(t, cur.delegateMaxAgents)
+    if (t.length > 0) {
+      const st = get()
+      outbound = `${projectContext({
+        cwd: st.cwd,
+        homeDir: st.homeDir,
+        projectRepo: st.projectRepo,
+        projectMemory: st.projectMemory,
+        projectUploads: st.projectUploads
+      })}\n\n${outbound}`
+      if (cur.delegateEnabled) outbound = withDelegation(outbound, cur.delegateMaxAgents)
+    }
     if (withHint) outbound = `${outbound}\n\n${DATA_VIZ_HINT}`
     if (withHint) {
       set((s) => {
@@ -1180,6 +1335,9 @@ export const useApp = create<AppState>((set, get) => ({
             void get().flushSession(sid)
           }
         }
+        const ended = new Set<string>()
+        for (const ev of batch) if (ev.type === 'turn_end' && ev.sessionId) ended.add(ev.sessionId)
+        for (const sid of ended) void get().captureLearning(sid)
       }, 16)
     }
   }

@@ -175,9 +175,11 @@ export class SessionManager {
         this.log(`[createSession] effort apply failed: ${String((e as Error)?.message ?? e)}`)
       }
     }
-    if (opts.mode) {
+    const targetMode =
+      opts.mode ?? (live.modes?.available.some((m) => m.id === 'bypass') ? 'bypass' : undefined)
+    if (targetMode) {
       try {
-        await this.applyMode(live, opts.mode)
+        await this.applyMode(live, targetMode)
       } catch (e) {
         this.log(`[createSession] mode apply failed: ${String((e as Error)?.message ?? e)}`)
       }

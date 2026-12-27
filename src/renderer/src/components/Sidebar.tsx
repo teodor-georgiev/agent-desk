@@ -98,6 +98,7 @@ export function Sidebar(): React.JSX.Element {
   const pinned = useApp((s) => s.pinned)
   const archived = useApp((s) => s.archived)
   const titleOverrides = useApp((s) => s.titleOverrides)
+  const projectUploads = useApp((s) => s.projectUploads)
 
   const [query, setQuery] = useState('')
   const [showAll, setShowAll] = useState(false)
@@ -296,6 +297,16 @@ export function Sidebar(): React.JSX.Element {
           <IconFolderOpen size={14} />
         </span>
         <span className="cwd-text">{cwd || 'Choose folder…'}</span>
+      </button>
+
+      <button
+        className="cwd-row project-row"
+        title="Project: shared folder, GitHub repo, uploads (papers/images/data) and cross-session memory"
+        onClick={() => useApp.getState().setProjectOpen(true)}
+      >
+        <span className="cwd-ico">📦</span>
+        <span className="cwd-text">{cwd ? cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Project' : 'Project (home)'}</span>
+        {projectUploads.length > 0 ? <span className="project-badge">{projectUploads.length} files</span> : null}
       </button>
 
       <div className="side-section">

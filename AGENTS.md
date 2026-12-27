@@ -25,3 +25,18 @@ or in PowerShell:
 Also: a dev instance may already be running (Vite port 5173). Before starting
 another, check `Get-NetTCPConnection -LocalPort 5173`; don't blanket-kill all
 `electron.exe` processes.
+
+## Updating while running (hot reload)
+
+The running built app (`out/`) auto-updates when `out/` is rebuilt:
+
+- `out/renderer` changes → the window reloads in place (no restart). ACP
+  sessions stay alive in the main process; open chats are restored from
+  localStorage by the renderer.
+- `out/main` or `out/preload` changes → the app relaunches itself
+  (`app.relaunch()`), window reopens, open chats restored.
+- `AGENT_DESK_HOT_RELOAD=0` disables both watchers; packaged builds skip them.
+
+So the update loop is: edit source → `npm run build` → the running app picks
+it up on its own (no manual close/relaunch). `npm run dev` additionally gives
+instant Vite HMR for renderer edits.

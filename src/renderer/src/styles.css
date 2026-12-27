@@ -1108,6 +1108,10 @@ button:disabled {
   max-height: 380px;
   overflow-y: auto;
 }
+.effort-menu {
+  width: auto;
+  min-width: 150px;
+}
 .menu-title {
   padding: 4px 8px;
   color: var(--text-muted);
@@ -2371,4 +2375,188 @@ body.resizing-row {
   flex-direction: column;
   gap: 1px;
   margin-top: 2px;
+}
+
+/* ---------- project modal ---------- */
+.project-row .project-badge {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-muted);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 1px 4px;
+  margin-left: 4px;
+  white-space: nowrap;
+}
+.project-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 200;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px 16px;
+  overflow-y: auto;
+}
+.project-modal {
+  width: min(680px, 96vw);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--menu-shadow);
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--text);
+}
+.project-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pm-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.pm-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.pm-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.pm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pm-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+}
+.pm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pm-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-code);
+  background: var(--bg-code);
+  border: 1px solid var(--border-inner);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+.pm-input {
+  flex: 1;
+  min-width: 220px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 5px 8px;
+  outline: none;
+}
+.pm-input:focus {
+  border-color: var(--accent);
+}
+.pm-btn {
+  flex: none;
+  background: var(--btn-bg);
+  border: 1px solid var(--btn-border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pm-btn:hover:not(:disabled) {
+  background: var(--btn-bg-hover);
+}
+.pm-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pm-btn.primary {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-text);
+}
+.pm-btn.primary:hover:not(:disabled) {
+  background: var(--btn-primary-hover);
+}
+.pm-hint {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.pm-uploads {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.pm-upload {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.pm-upload:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-inner);
+}
+.pm-upload-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-upload-size {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.pm-memory {
+  width: 100%;
+  resize: vertical;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px;
+  outline: none;
+}
+.pm-memory:focus {
+  border-color: var(--accent);
 }

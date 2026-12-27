@@ -1,8 +1,18 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
+import os from 'node:os'
+import { spawn } from 'node:child_process'
 import { SessionManager } from './sessionManager'
-import type { AttachmentImage, AutostartPayload, BackendId, CreateSessionOptions, Theme } from '../shared/types'
+import type {
+  AttachmentImage,
+  AutostartPayload,
+  BackendId,
+  CloneRepoResult,
+  CreateSessionOptions,
+  ProjectUpload,
+  Theme
+} from '../shared/types'
 
 nativeTheme.themeSource = 'dark'
 
@@ -30,6 +40,106 @@ function logLine(line: string): void {
   } catch {
     /* ignore */
   }
+}
+
+function watchOutDir(dir: string, onChange: () => void, delayMs: number): void {
+  try {
+    if (!fs.existsSync(dir)) return
+    let timer: NodeJS.Timeout | null = null
+    const watcher = fs.watch(dir, { recursive: true }, () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        onChange()
+      }, delayMs)
+    })
+    watcher.on('error', () => {})
+  } catch {
+    /* ignore */
+  }
+}
+
+function setupHotReload(): void {
+  if (app.isPackaged) return
+  if (process.env.ELECTRON_RENDERER_URL) return // electron-vite dev has its own HMR + auto restart
+  if (process.env.AGENT_DESK_HOT_RELOAD === '0') return
+  const outDir = path.join(app.getAppPath(), 'out')
+  // Renderer rebuild → reload the window in place. ACP sessions live in this main
+  // process, so open chats survive; the UI restores open tabs from localStorage.
+  watchOutDir(
+    path.join(outDir, 'renderer'),
+    () => {
+      logLine('[hot-reload] renderer rebuilt — reloading window')
+      for (const w of BrowserWindow.getAllWindows()) {
+        w.webContents.reloadIgnoringCache()
+      }
+    },
+    300
+  )
+  // Main / preload code cannot be hot-swapped inside a running Electron process,
+  // so relaunch seamlessly: the window reopens itself and restores open tabs.
+  let relaunching = false
+  const relaunch = (): void => {
+    if (relaunching) return
+    relaunching = true
+    logLine('[hot-reload] main/preload rebuilt — relaunching app')
+    try {
+      manager?.disposeAll()
+    } catch {
+      /* ignore */
+    }
+    app.relaunch()
+    app.exit(0)
+  }
+  watchOutDir(path.join(outDir, 'main'), relaunch, 900)
+  watchOutDir(path.join(outDir, 'preload'), relaunch, 900)
+}
+
+function projectDirs(dir?: string): { base: string; meta: string; memory: string; uploads: string } {
+  const base = dir && dir.trim() ? dir : os.homedir()
+  const meta = path.join(base, '.agent-desk')
+  return { base, meta, memory: path.join(meta, 'MEMORY.md'), uploads: path.join(meta, 'uploads') }
+}
+
+function listUploads(uploadsDir: string): ProjectUpload[] {
+  try {
+    return fs
+      .readdirSync(uploadsDir, { withFileTypes: true })
+      .filter((d) => d.isFile())
+      .map((d) => {
+        const p = path.join(uploadsDir, d.name)
+        let size = 0
+        try {
+          size = fs.statSync(p).size
+        } catch {
+          /* ignore */
+        }
+        return { name: d.name, path: p, size }
+      })
+      .sort((a, b) => a.name.localeCompare(b.name))
+  } catch {
+    return []
+  }
+}
+
+function readMemory(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+function uniqueDest(dir: string, name: string): string {
+  const ext = path.extname(name)
+  const stem = name.slice(0, name.length - ext.length)
+  let dest = path.join(dir, name)
+  let i = 1
+  while (fs.existsSync(dest)) {
+    dest = path.join(dir, `${stem}-${i}${ext}`)
+    i++
+  }
+  return dest
 }
 
 function createWindow(): void {
@@ -156,6 +266,82 @@ function registerIpc(): void {
   ipcMain.handle('agent:deleteSession', (_e, backend: BackendId, sessionId: string) =>
     manager!.deleteSession(backend, sessionId)
   )
+  ipcMain.handle('project:home', () => os.homedir())
+  ipcMain.handle('project:load', (_e, dir?: string) => {
+    const p = projectDirs(dir)
+    return { dir: p.base, memory: readMemory(p.memory), uploads: listUploads(p.uploads) }
+  })
+  ipcMain.handle('project:writeMemory', (_e, dir: string | undefined, text: string) => {
+    const p = projectDirs(dir)
+    fs.mkdirSync(p.meta, { recursive: true })
+    fs.writeFileSync(p.memory, text, 'utf8')
+    return true
+  })
+  ipcMain.handle('project:appendMemory', (_e, dir: string | undefined, entry: string) => {
+    const p = projectDirs(dir)
+    fs.mkdirSync(p.meta, { recursive: true })
+    let cur = readMemory(p.memory)
+    if (!cur.trim()) {
+      cur =
+        '# Project memory (agent-desk)\n\n' +
+        'Shared notes across sessions of this project. Agents: read this file first to continue earlier progress.\n'
+    }
+    const next = `${cur.replace(/\s+$/, '')}\n\n${entry.trim()}\n`
+    fs.writeFileSync(p.memory, next, 'utf8')
+    return next
+  })
+  ipcMain.handle('project:addUploads', async (_e, dir?: string) => {
+    const p = projectDirs(dir)
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Add project files (papers, images, data)',
+      properties: ['openFile', 'multiSelections']
+    })
+    if (res.canceled) return []
+    fs.mkdirSync(p.uploads, { recursive: true })
+    for (const file of res.filePaths.slice(0, 40)) {
+      try {
+        const dest = uniqueDest(p.uploads, path.basename(file))
+        fs.copyFileSync(file, dest)
+      } catch {
+        /* skip unreadable file */
+      }
+    }
+    return listUploads(p.uploads)
+  })
+  ipcMain.handle('project:reveal', (_e, filePath: string) => {
+    try {
+      shell.showItemInFolder(filePath)
+    } catch {
+      /* ignore */
+    }
+  })
+  ipcMain.handle('project:cloneRepo', async (_e, dir: string | undefined, url: string): Promise<CloneRepoResult> => {
+    const base = dir && dir.trim() ? dir : os.homedir()
+    const clean = String(url || '').trim()
+    if (!clean) return { ok: false, error: 'No repository URL' }
+    const name = clean.replace(/^.*[\\/]/, '').replace(/\.git$/, '') || 'repo'
+    const target = path.join(base, name)
+    try {
+      if (fs.existsSync(target) && fs.readdirSync(target).length > 0) return { ok: true, path: target }
+    } catch {
+      /* ignore */
+    }
+    return await new Promise<CloneRepoResult>((resolve) => {
+      let out = ''
+      try {
+        const child = spawn('git', ['clone', '--', clean, target], { cwd: base, windowsHide: true })
+        child.stdout?.on('data', (d) => (out += String(d)))
+        child.stderr?.on('data', (d) => (out += String(d)))
+        child.on('error', (err) => resolve({ ok: false, error: err.message }))
+        child.on('exit', (code) => {
+          if (code === 0) resolve({ ok: true, path: target })
+          else resolve({ ok: false, error: out.trim().slice(-500) || `git clone exited with ${code}` })
+        })
+      } catch (e) {
+        resolve({ ok: false, error: String((e as Error)?.message ?? e) })
+      }
+    })
+  })
 }
 
 app.whenReady().then(() => {
@@ -170,6 +356,7 @@ app.whenReady().then(() => {
   })
   registerIpc()
   createWindow()
+  setupHotReload()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

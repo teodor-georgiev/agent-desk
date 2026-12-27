@@ -144,7 +144,7 @@ export function Composer({
       ) : null}
 
       {menu === 'effort' && effortOpt?.options ? (
-        <div className="menu small-menu">
+        <div className="menu small-menu effort-menu">
           <div className="menu-title">Reasoning effort</div>
           {effortOpt.options.map((o) => (
             <button

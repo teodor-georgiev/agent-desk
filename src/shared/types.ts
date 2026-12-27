@@ -132,6 +132,24 @@ export interface AttachmentImage {
   data: string
 }
 
+export interface ProjectUpload {
+  name: string
+  path: string
+  size: number
+}
+
+export interface ProjectState {
+  dir: string
+  memory: string
+  uploads: ProjectUpload[]
+}
+
+export interface CloneRepoResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
+
 export interface AgentApi {
   getBackends(): Promise<BackendInfo[]>
   pickFolder(): Promise<string | null>
@@ -149,6 +167,13 @@ export interface AgentApi {
   deleteSession(backend: BackendId, sessionId: string): Promise<boolean>
   onEvent(cb: (ev: AgentEvent) => void): () => void
   onAutostart(cb: (payload: AutostartPayload) => void): () => void
+  getHomeDir(): Promise<string>
+  projectLoad(dir?: string): Promise<ProjectState>
+  projectWriteMemory(dir: string | undefined, text: string): Promise<boolean>
+  projectAppendMemory(dir: string | undefined, entry: string): Promise<string>
+  projectAddUploads(dir: string | undefined): Promise<ProjectUpload[]>
+  projectReveal(path: string): Promise<void>
+  projectCloneRepo(dir: string | undefined, url: string): Promise<CloneRepoResult>
   toggleFullscreen(): Promise<boolean>
   isFullscreen(): Promise<boolean>
   onFullscreen(cb: (fullscreen: boolean) => void): () => void

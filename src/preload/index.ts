@@ -33,6 +33,13 @@ const api: AgentApi = {
     return () => ipcRenderer.removeListener('agent:autostart', listener)
   },
   setTheme: (theme: Theme) => ipcRenderer.invoke('app:setTheme', theme),
+  getHomeDir: () => ipcRenderer.invoke('project:home'),
+  projectLoad: (dir?: string) => ipcRenderer.invoke('project:load', dir),
+  projectWriteMemory: (dir: string | undefined, text: string) => ipcRenderer.invoke('project:writeMemory', dir, text),
+  projectAppendMemory: (dir: string | undefined, entry: string) => ipcRenderer.invoke('project:appendMemory', dir, entry),
+  projectAddUploads: (dir: string | undefined) => ipcRenderer.invoke('project:addUploads', dir),
+  projectReveal: (filePath: string) => ipcRenderer.invoke('project:reveal', filePath),
+  projectCloneRepo: (dir: string | undefined, url: string) => ipcRenderer.invoke('project:cloneRepo', dir, url),
   toggleFullscreen: () => ipcRenderer.invoke('app:toggleFullscreen'),
   isFullscreen: () => ipcRenderer.invoke('app:isFullscreen'),
   onFullscreen: (cb: (fullscreen: boolean) => void) => {
